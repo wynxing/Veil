@@ -3,6 +3,17 @@ use crate::native::CcdFrame;
 use crate::topology::PathOps;
 use serde::{Deserialize, Serialize};
 
+pub const VDD_MODE_PRESETS: &[(u32, u32)] = &[
+    (1280, 720),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+    (2560, 1600),
+    (3840, 2160),
+];
+
+pub const VDD_REFRESH_RATES: &[u32] = &[60, 120, 144, 165, 240, 300];
+
 pub struct BundledVddSettings;
 
 impl BundledVddSettings {
@@ -14,7 +25,7 @@ impl BundledVddSettings {
     pub const MAX_WIDTH: u32 = 7680;
     pub const MIN_HEIGHT: u32 = 600;
     pub const MAX_HEIGHT: u32 = 4320;
-    pub const XML: &'static str = r#"<?xml version="1.0" encoding="utf-8"?>
+    const LEGACY_XML: &'static str = r#"<?xml version="1.0" encoding="utf-8"?>
 <vdd_settings>
   <monitors><count>1</count></monitors>
   <gpu><friendlyname>default</friendlyname></gpu>
@@ -23,8 +34,51 @@ impl BundledVddSettings {
   <options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options>
 </vdd_settings>"#;
 
+    pub fn resolutions_for(width: u32, height: u32) -> Vec<(u32, u32)> {
+        let primary = if Self::accepted(width, height) {
+            (width, height)
+        } else {
+            (Self::FALLBACK_WIDTH, Self::FALLBACK_HEIGHT)
+        };
+        let mut modes = Vec::with_capacity(VDD_MODE_PRESETS.len() + 1);
+        modes.push(primary);
+        for &preset in VDD_MODE_PRESETS {
+            if preset != primary {
+                modes.push(preset);
+            }
+        }
+        modes
+    }
+
+    pub fn default_xml() -> String {
+        Self::xml_for(Self::FALLBACK_WIDTH, Self::FALLBACK_HEIGHT)
+    }
+
     pub fn xml_for(width: u32, height: u32) -> String {
-        Self::XML
+        let mut global_rates = String::new();
+        for rate in VDD_REFRESH_RATES {
+            global_rates.push_str(&format!("<g_refresh_rate>{rate}</g_refresh_rate>"));
+        }
+        let mut resolutions = String::new();
+        for (res_width, res_height) in Self::resolutions_for(width, height) {
+            resolutions.push_str(&format!(
+                "<resolution><width>{res_width}</width><height>{res_height}</height><refresh_rate>60</refresh_rate></resolution>"
+            ));
+        }
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<vdd_settings>\n\
+  <monitors><count>1</count></monitors>\n\
+  <gpu><friendlyname>default</friendlyname></gpu>\n\
+  <global>{global_rates}</global>\n\
+  <resolutions>{resolutions}</resolutions>\n\
+  <options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options>\n\
+</vdd_settings>"
+        )
+    }
+
+    fn legacy_xml_for(width: u32, height: u32) -> String {
+        Self::LEGACY_XML
             .replace("<width>1920</width>", &format!("<width>{width}</width>"))
             .replace(
                 "<height>1200</height>",
@@ -92,10 +146,20 @@ impl BundledVddSettings {
     }
 
     pub fn owns_text(text: &str) -> bool {
-        let Some((width, height)) = single_resolution(text) else {
-            return false;
-        };
-        Self::normalize(text) == Self::normalize(&Self::xml_for(width, height))
+        let normalized = Self::normalize(text);
+        if let Some((width, height)) = first_resolution(&normalized) {
+            if Self::accepted(width, height)
+                && normalized == Self::normalize(&Self::xml_for(width, height))
+            {
+                return true;
+            }
+        }
+        if let Some((width, height)) = single_resolution(&normalized) {
+            if normalized == Self::normalize(&Self::legacy_xml_for(width, height)) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn owns_file(path: &std::path::Path) -> bool {
@@ -132,6 +196,23 @@ impl BundledVddSettings {
     }
 }
 
+fn first_tag(text: &str, tag: &str) -> Option<u32> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)?;
+    let after = start + open.len();
+    let end = text[after..].find(&close)? + after;
+    text[after..end].trim().parse().ok()
+}
+
+fn first_resolution(text: &str) -> Option<(u32, u32)> {
+    let start = text.find("<resolution>")?;
+    let after = start + "<resolution>".len();
+    let end = text[after..].find("</resolution>")? + after;
+    let block = &text[after..end];
+    Some((first_tag(block, "width")?, first_tag(block, "height")?))
+}
+
 fn single_tag(text: &str, tag: &str) -> Option<u32> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -146,56 +227,6 @@ fn single_tag(text: &str, tag: &str) -> Option<u32> {
 
 fn single_resolution(text: &str) -> Option<(u32, u32)> {
     Some((single_tag(text, "width")?, single_tag(text, "height")?))
-}
-
-pub const VDD_MODE_PRESETS: &[(u32, u32)] = &[
-    (1920, 1080),
-    (1920, 1200),
-    (2560, 1440),
-    (2560, 1600),
-    (3840, 2160),
-];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "camelCase")]
-pub enum VddModePreference {
-    #[default]
-    MatchPhysical,
-    Fixed {
-        width: u32,
-        height: u32,
-    },
-}
-
-impl VddModePreference {
-    pub fn preference_path() -> std::path::PathBuf {
-        vdd_mode_directory().join("vdd-mode.json")
-    }
-
-    pub fn load() -> Self {
-        Self::load_from(&Self::preference_path())
-    }
-
-    pub fn load_from(path: &std::path::Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::MatchPhysical;
-        };
-        match serde_json::from_str::<Self>(&text) {
-            Ok(Self::Fixed { width, height }) if !BundledVddSettings::accepted(width, height) => {
-                Self::MatchPhysical
-            }
-            Ok(preference) => preference,
-            Err(_) => Self::MatchPhysical,
-        }
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        self.save_to(&Self::preference_path())
-    }
-
-    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
-        crate::session::JsonUtil::write_atomic(path, self)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,18 +270,7 @@ impl VddResolutionChoice {
 pub fn resolve_vdd_resolution(
     frame: &CcdFrame,
     selected: &[ScreenIdentity],
-    preference: VddModePreference,
 ) -> VddResolutionChoice {
-    if let VddModePreference::Fixed { width, height } = preference {
-        if BundledVddSettings::accepted(width, height) {
-            return VddResolutionChoice {
-                width,
-                height,
-                fell_back: false,
-            };
-        }
-        return VddResolutionChoice::fallback();
-    }
     let mut matches: Vec<crate::native::DisplayConfigSourceMode> = Vec::new();
     for (path, row) in frame.paths.iter().zip(frame.snapshot.paths.iter()) {
         if !row.active || !row.is_physical() {

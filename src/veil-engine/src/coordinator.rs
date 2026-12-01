@@ -9,7 +9,7 @@ use crate::session::{
 };
 use crate::topology::TopologyBlob;
 use crate::{
-    resolve_vdd_resolution, KeepOffAction, ScreenIdentity, VddModePreference, VddResolutionChoice,
+    resolve_vdd_resolution, KeepOffAction, ScreenIdentity, VddResolutionChoice,
     VddResolutionRequest,
 };
 use std::path::PathBuf;
@@ -224,9 +224,8 @@ impl RecoveryCoordinator {
     }
 
     fn publish_vdd_resolution(&mut self, selected: &[ScreenIdentity]) -> (String, u32, u32) {
-        let preference = VddModePreference::load();
         let choice = match self.ccd.capture(CcdConstants::QUERY_FLAGS) {
-            Ok(frame) => resolve_vdd_resolution(&frame, selected, preference),
+            Ok(frame) => resolve_vdd_resolution(&frame, selected),
             Err(error) => {
                 let choice = VddResolutionChoice::fallback();
                 let request = VddResolutionRequest {

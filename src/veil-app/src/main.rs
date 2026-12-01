@@ -27,7 +27,7 @@ use session::{
 };
 use startup::{set_startup, startup_enabled};
 use tray::{build_tray, install_tray_handlers, should_update_tray_icon, tray_icon_for};
-use veil_engine::{CcdApi, CcdConstants, OpenSessionRelease, VddModePreference, Win32CcdApi};
+use veil_engine::{CcdApi, CcdConstants, OpenSessionRelease, Win32CcdApi};
 use wake::UiWake;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -125,7 +125,6 @@ struct AppSession {
     stop: SessionStop,
     renderer: Option<RendererChoice>,
     startup: bool,
-    vdd_mode: VddModePreference,
     update_offer: Option<update::UpdateOffer>,
     update_inflight: bool,
     update_arm: bool,
@@ -186,7 +185,6 @@ fn run_panel(mutex: HANDLE, show_event: HANDLE) -> Result<(), String> {
         stop: SessionStop::Dismiss,
         renderer: None,
         startup: startup_enabled(),
-        vdd_mode: VddModePreference::load(),
         update_offer: None,
         update_inflight: false,
         update_arm: true,
@@ -573,7 +571,6 @@ impl eframe::App for VeilApp {
             ctx,
             self.palette,
             &app.state,
-            app.vdd_mode,
             app.startup,
             app.update_offer.as_ref(),
         );
@@ -596,12 +593,6 @@ impl eframe::App for VeilApp {
                         let _ = reply.send(accepted);
                     }
                 }
-                ui::UiCommand::SetVddMode(vdd_mode) => match vdd_mode.save() {
-                    Ok(()) => app.vdd_mode = vdd_mode,
-                    Err(error) => {
-                        app.state.detail = format!("没能保存分辨率选择：{error}");
-                    }
-                },
                 ui::UiCommand::SetStartup(startup) => match set_startup(startup) {
                     Ok(()) => app.startup = startup,
                     Err(error) => {
@@ -628,8 +619,7 @@ impl eframe::App for VeilApp {
                     }
                 }
                 ui::UiCommand::CopyDiagnosticSummary => {
-                    let summary =
-                        ui::build_diagnostic_summary(&app.state, app.vdd_mode, app.startup);
+                    let summary = ui::build_diagnostic_summary(&app.state, app.startup);
                     ctx.copy_text(summary);
                     app.state.detail = "已复制诊断摘要（不含敏感设备路径）。".into();
                 }
