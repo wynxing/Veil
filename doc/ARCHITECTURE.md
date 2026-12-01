@@ -2,9 +2,9 @@
 
 版本：1.12
 
-状态：实现栈为 Rust（x64 MSVC）+ egui 小面板 + 原生托盘；`src/` 为 Cargo workspace。当前正式版 1.1.0，打包流程见 [RELEASE.md](RELEASE.md)，安装与维护门禁详见 [installer/README.md](../installer/README.md)。
+状态：实现栈为 Rust（x64 MSVC）+ egui 小面板 + 原生托盘；`src/` 为 Cargo workspace。当前正式版 1.1.1，打包流程见 [RELEASE.md](RELEASE.md)，安装与维护门禁详见 [installer/README.md](../installer/README.md)。
 
-更新日期：2026-11-20
+更新日期：2026-12-01
 
 本文是公开产品的实现架构。产品合同见 [PRD.md](PRD.md)，形态与运行时合同见 [PRODUCT_DESIGN.md](PRODUCT_DESIGN.md)，支持与验证证据集中见 [支持与诊断](validation/support-and-diagnostics.md)。
 
