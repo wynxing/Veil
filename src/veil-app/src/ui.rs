@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
-use veil_engine::{
-    CcdConstants, ConfirmedState, ScreenIdentity, ScreenItem, VddModePreference, VDD_MODE_PRESETS,
-};
+use veil_engine::{CcdConstants, ConfirmedState, ScreenIdentity, ScreenItem};
 
 use crate::operation_worker::Action;
 use crate::session::SessionState;
@@ -180,7 +178,6 @@ pub(crate) enum UiCommand {
     },
     CancelKeepOff,
     ConfirmReply(bool),
-    SetVddMode(VddModePreference),
     SetStartup(bool),
     OpenUpdate(String),
     ExitApp,
@@ -189,11 +186,7 @@ pub(crate) enum UiCommand {
     CopyDiagnosticSummary,
 }
 
-pub(crate) fn build_diagnostic_summary(
-    state: &SessionState,
-    vdd_mode: VddModePreference,
-    startup: bool,
-) -> String {
+pub(crate) fn build_diagnostic_summary(state: &SessionState, startup: bool) -> String {
     let mut lines = vec![
         format!("Veil 版本：{}", update::local_version()),
         format!("架构：{}", std::env::consts::ARCH),
@@ -208,7 +201,7 @@ pub(crate) fn build_diagnostic_summary(
             state.holding,
             state.worker_failed
         ),
-        format!("虚拟桌面分辨率偏好：{}", vdd_mode_label(vdd_mode)),
+        "虚拟桌面模式：默认沿用被关物理屏，支持常用多分辨率与 60–300Hz 切换".into(),
         format!("开机自启：{}", if startup { "开" } else { "关" }),
         format!(
             "辅助虚拟输出：{}",
@@ -236,13 +229,6 @@ pub(crate) fn build_diagnostic_summary(
     lines.push(r"日志路径：%TEMP%\Veil-app.log / %TEMP%\Veil-driver-helper.log".into());
     lines.push(r"会话目录：%LOCALAPPDATA%\Veil".into());
     lines.join("\n")
-}
-
-pub(crate) fn vdd_mode_label(mode: VddModePreference) -> String {
-    match mode {
-        VddModePreference::MatchPhysical => "沿用被关闭的物理屏".into(),
-        VddModePreference::Fixed { width, height } => format!("{width}×{height}"),
-    }
 }
 
 pub(crate) fn open_log_location() -> bool {
@@ -288,7 +274,6 @@ pub(crate) fn render_panel(
     ctx: &egui::Context,
     palette: ThemePalette,
     state: &SessionState,
-    vdd_mode: VddModePreference,
     startup: bool,
     update_offer: Option<&update::UpdateOffer>,
 ) -> Vec<UiCommand> {
@@ -572,39 +557,13 @@ pub(crate) fn render_panel(
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.add_space(2.0);
-                    let mut selected_mode = vdd_mode;
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("辅助虚拟桌面分辨率").size(12.5))
-                                .on_hover_text(
-                                    "只影响关光全部物理屏后留下的虚拟桌面，不改物理屏；刷新率保持 60Hz。已经关着时改选，需先恢复再关一次生效。",
-                                );
-                            egui::ComboBox::from_id_salt("vdd-mode")
-                                .selected_text(vdd_mode_label(selected_mode))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut selected_mode,
-                                        VddModePreference::MatchPhysical,
-                                        "沿用被关闭的物理屏",
-                                    );
-                                    for &(width, height) in VDD_MODE_PRESETS {
-                                        ui.selectable_value(
-                                            &mut selected_mode,
-                                            VddModePreference::Fixed { width, height },
-                                            format!("{width}×{height}"),
-                                        );
-                                    }
-                                });
-                        });
-                    });
                     ui.label(
-                        RichText::new("仅影响关光全部物理屏后的虚拟桌面（60Hz），已关时需恢复后重关生效。")
-                            .size(11.0)
-                            .color(palette.muted),
+                        RichText::new(
+                            "关光物理屏后留下的虚拟桌面默认沿用被关物理屏分辨率，可在系统显示设置或远控中自由切换常用分辨率与 60–300Hz 刷新率。",
+                        )
+                        .size(11.0)
+                        .color(palette.muted),
                     );
-                    if selected_mode != vdd_mode {
-                        actions.push(UiCommand::SetVddMode(selected_mode));
-                    }
 
                     let mut startup_next = startup;
                     if ui
@@ -849,7 +808,7 @@ mod tests {
             status_text: "已显示（开启）".into(),
             block_reason: String::new(),
         });
-        let summary = build_diagnostic_summary(&state, VddModePreference::MatchPhysical, false);
+        let summary = build_diagnostic_summary(&state, false);
         assert!(summary.contains("Veil 版本："));
         assert!(summary.contains("物理显示器数量：1"));
         assert!(!summary.contains("SECRET_EDID_SERIAL"));

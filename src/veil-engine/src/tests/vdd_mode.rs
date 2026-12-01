@@ -2,7 +2,7 @@ use crate::fakes;
 use crate::native::{CcdConstants, DisplayConfigModeInfo, DisplayConfigSourceMode, PointL};
 use crate::{
     resolve_vdd_resolution, BundledVddSettings, CcdFrame, DisplaySnapshot, PathRole,
-    ScreenIdentity, VddModePreference, VddResolutionChoice,
+    ScreenIdentity, VddResolutionChoice, VDD_MODE_PRESETS, VDD_REFRESH_RATES,
 };
 
 fn uuid_like() -> u128 {
@@ -11,6 +11,7 @@ fn uuid_like() -> u128 {
         .map(|d| d.as_nanos())
         .unwrap_or(0)
 }
+
 fn source_mode_info(width: u32, height: u32, x: i32, y: i32) -> DisplayConfigModeInfo {
     let mut mode = DisplayConfigModeInfo {
         info_type: CcdConstants::DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
@@ -59,38 +60,99 @@ fn physical_frame(modes: &[(u32, u32, u32, i32, i32)]) -> (CcdFrame, Vec<ScreenI
 }
 
 #[test]
-fn xml_for_keeps_one_resolution_and_fallback_text() {
+fn xml_for_exposes_primary_plus_presets_and_refresh_rates_up_to_300() {
     assert_eq!(
         BundledVddSettings::xml_for(1920, 1200),
-        BundledVddSettings::XML
+        BundledVddSettings::default_xml()
     );
-    let xml = BundledVddSettings::xml_for(2560, 1440);
-    assert!(xml.contains("<width>2560</width>"));
-    assert!(xml.contains("<height>1440</height>"));
-    assert!(xml.contains("<refresh_rate>60</refresh_rate>"));
-    assert_eq!(xml.matches("<resolution>").count(), 1);
-    assert!(BundledVddSettings::owns_text(&xml));
-    assert!(!BundledVddSettings::owns_text(
-        "<vdd_settings>foreign</vdd_settings>"
-    ));
+    assert_eq!(VDD_REFRESH_RATES, &[60, 120, 144, 165, 240, 300]);
+
+    let preset_xml = BundledVddSettings::xml_for(2560, 1440);
+    assert!(preset_xml.contains("<resolutions><resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>"));
+    assert_eq!(
+        preset_xml.matches("<resolution>").count(),
+        VDD_MODE_PRESETS.len()
+    );
+    for &(w, h) in VDD_MODE_PRESETS {
+        assert!(preset_xml.contains(&format!("<width>{w}</width><height>{h}</height>")));
+    }
+    for &rate in VDD_REFRESH_RATES {
+        assert!(preset_xml.contains(&format!("<g_refresh_rate>{rate}</g_refresh_rate>")));
+    }
+    assert!(BundledVddSettings::owns_text(&preset_xml));
+
+    let custom_xml = BundledVddSettings::xml_for(2880, 1800);
+    assert!(custom_xml.contains("<resolutions><resolution><width>2880</width><height>1800</height><refresh_rate>60</refresh_rate></resolution>"));
+    assert_eq!(
+        custom_xml.matches("<resolution>").count(),
+        VDD_MODE_PRESETS.len() + 1
+    );
+    assert!(BundledVddSettings::owns_text(&custom_xml));
+
+    // Out-of-range dimensions fall back cleanly to 1920x1200 primary + presets.
+    assert_eq!(
+        BundledVddSettings::xml_for(100, 100),
+        BundledVddSettings::default_xml()
+    );
 }
 
 #[test]
-fn write_resolution_replaces_owned_xml_and_keeps_foreign_files() {
+fn owns_text_accepts_legacy_single_resolution_xml_and_rejects_foreign_edits() {
+    let legacy = r#"<?xml version="1.0" encoding="utf-8"?>
+<vdd_settings>
+  <monitors><count>1</count></monitors>
+  <gpu><friendlyname>default</friendlyname></gpu>
+  <global><g_refresh_rate>60</g_refresh_rate></global>
+  <resolutions><resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution></resolutions>
+  <options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options>
+</vdd_settings>"#;
+    assert!(BundledVddSettings::owns_text(legacy));
+
+    assert!(!BundledVddSettings::owns_text(
+        "<vdd_settings>foreign</vdd_settings>"
+    ));
+    let edited = BundledVddSettings::xml_for(2560, 1440).replace(
+        "<g_refresh_rate>300</g_refresh_rate>",
+        "<g_refresh_rate>360</g_refresh_rate>",
+    );
+    assert!(!BundledVddSettings::owns_text(&edited));
+}
+
+#[test]
+fn write_resolution_replaces_owned_and_legacy_xml_but_keeps_foreign_files() {
     let root = std::env::temp_dir().join(format!("veil-vdd-resolution-{}", uuid_like()));
     let owned = root.join("owned");
     let foreign_dir = root.join("foreign");
     let _ = std::fs::remove_dir_all(&root);
     BundledVddSettings::write_xml(&[&owned.to_string_lossy()]).unwrap();
     let created =
-        BundledVddSettings::write_resolution(&[&owned.to_string_lossy()], 2560, 1440).unwrap();
+        BundledVddSettings::write_resolution(&[&owned.to_string_lossy()], 2880, 1800).unwrap();
     assert!(created.is_empty());
     let text = std::fs::read_to_string(owned.join(BundledVddSettings::FILE_NAME)).unwrap();
-    assert!(text.contains("<width>2560</width>"));
+    assert!(text.contains("<width>2880</width><height>1800</height>"));
+    assert!(text.contains("<g_refresh_rate>300</g_refresh_rate>"));
     assert!(BundledVddSettings::owns_text(&text));
+
+    // Legacy single-resolution Veil XML is recognized and upgraded in place.
+    let legacy = r#"<?xml version="1.0" encoding="utf-8"?>
+<vdd_settings>
+  <monitors><count>1</count></monitors>
+  <gpu><friendlyname>default</friendlyname></gpu>
+  <global><g_refresh_rate>60</g_refresh_rate></global>
+  <resolutions><resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution></resolutions>
+  <options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options>
+</vdd_settings>"#;
+    std::fs::write(owned.join(BundledVddSettings::FILE_NAME), legacy).unwrap();
+    let upgraded =
+        BundledVddSettings::write_resolution(&[&owned.to_string_lossy()], 2560, 1440).unwrap();
+    assert!(upgraded.is_empty());
+    let upgraded_text = std::fs::read_to_string(owned.join(BundledVddSettings::FILE_NAME)).unwrap();
+    assert_eq!(upgraded_text, BundledVddSettings::xml_for(2560, 1440));
+
     assert!(BundledVddSettings::try_remove_owned_file(
         &owned.to_string_lossy()
     ));
+
     std::fs::create_dir_all(&foreign_dir).unwrap();
     let foreign = foreign_dir.join(BundledVddSettings::FILE_NAME);
     std::fs::write(&foreign, "<vdd_settings>foreign</vdd_settings>").unwrap();
@@ -108,7 +170,7 @@ fn write_resolution_replaces_owned_xml_and_keeps_foreign_files() {
 #[test]
 fn resolve_vdd_resolution_follows_selected_physical_mode() {
     let (frame, ids) = physical_frame(&[(1, 2560, 1440, 0, 0)]);
-    let choice = resolve_vdd_resolution(&frame, &ids, VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids);
     assert_eq!(choice.width, 2560);
     assert_eq!(choice.height, 1440);
     assert!(!choice.fell_back);
@@ -117,11 +179,11 @@ fn resolve_vdd_resolution_follows_selected_physical_mode() {
 #[test]
 fn resolve_vdd_resolution_prefers_origin_then_largest() {
     let (frame, ids) = physical_frame(&[(1, 2560, 1440, 1920, 0), (2, 1920, 1080, 0, 0)]);
-    let choice = resolve_vdd_resolution(&frame, &ids, VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids);
     assert_eq!((choice.width, choice.height), (1920, 1080));
 
     let (frame, ids) = physical_frame(&[(1, 1280, 800, 10, 10), (2, 2560, 1440, 20, 20)]);
-    let choice = resolve_vdd_resolution(&frame, &ids, VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids);
     assert_eq!((choice.width, choice.height), (2560, 1440));
     assert!(!choice.fell_back);
 }
@@ -129,7 +191,7 @@ fn resolve_vdd_resolution_prefers_origin_then_largest() {
 #[test]
 fn resolve_vdd_resolution_ignores_screens_not_being_closed() {
     let (frame, ids) = physical_frame(&[(1, 1280, 800, 0, 0), (2, 3840, 2160, 1280, 0)]);
-    let choice = resolve_vdd_resolution(&frame, &ids[1..], VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids[1..]);
     assert_eq!((choice.width, choice.height), (3840, 2160));
 }
 
@@ -137,61 +199,12 @@ fn resolve_vdd_resolution_ignores_screens_not_being_closed() {
 fn resolve_vdd_resolution_falls_back_without_a_usable_mode() {
     let (mut frame, ids) = physical_frame(&[(1, 2560, 1440, 0, 0)]);
     frame.paths[0].source_info.mode_info_idx = 0xFFFF_FFFF;
-    let choice = resolve_vdd_resolution(&frame, &ids, VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids);
     assert_eq!(choice, VddResolutionChoice::fallback());
 
     let (frame, ids) = physical_frame(&[(1, 9000, 1000, 0, 0)]);
-    let choice = resolve_vdd_resolution(&frame, &ids, VddModePreference::MatchPhysical);
+    let choice = resolve_vdd_resolution(&frame, &ids);
     assert_eq!(choice, VddResolutionChoice::fallback());
-}
-
-#[test]
-fn resolve_vdd_resolution_uses_fixed_preset_or_falls_back() {
-    let (frame, ids) = physical_frame(&[(1, 1920, 1080, 0, 0)]);
-    let choice = resolve_vdd_resolution(
-        &frame,
-        &ids,
-        VddModePreference::Fixed {
-            width: 2560,
-            height: 1440,
-        },
-    );
-    assert_eq!(
-        (choice.width, choice.height, choice.fell_back),
-        (2560, 1440, false)
-    );
-
-    let choice = resolve_vdd_resolution(
-        &frame,
-        &ids,
-        VddModePreference::Fixed {
-            width: 100,
-            height: 100,
-        },
-    );
-    assert_eq!(choice, VddResolutionChoice::fallback());
-}
-
-#[test]
-fn vdd_mode_preference_roundtrip_rejects_out_of_range() {
-    let root = std::env::temp_dir().join(format!("veil-vdd-pref-{}", uuid_like()));
-    let path = root.join("vdd-mode.json");
-    let preference = VddModePreference::Fixed {
-        width: 2560,
-        height: 1600,
-    };
-    preference.save_to(&path).unwrap();
-    assert_eq!(VddModePreference::load_from(&path), preference);
-    std::fs::write(&path, r#"{"mode":"fixed","width":100,"height":100}"#).unwrap();
-    assert_eq!(
-        VddModePreference::load_from(&path),
-        VddModePreference::MatchPhysical
-    );
-    assert_eq!(
-        VddModePreference::load_from(root.join("missing.json").as_path()),
-        VddModePreference::MatchPhysical
-    );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -201,9 +214,11 @@ fn driver_reads_hardcoded_lab_directory() {
         r"C:\VirtualDisplayDriver"
     );
     assert_eq!(BundledVddSettings::FILE_NAME, "vdd_settings.xml");
-    assert!(BundledVddSettings::XML.contains("<count>1</count>"));
-    assert!(BundledVddSettings::XML.contains("<width>1920</width>"));
-    assert!(BundledVddSettings::XML.contains("<height>1200</height>"));
+    let default_xml = BundledVddSettings::default_xml();
+    assert!(default_xml.contains("<count>1</count>"));
+    assert!(default_xml.contains("<width>1920</width>"));
+    assert!(default_xml.contains("<height>1200</height>"));
+    assert!(default_xml.contains("<g_refresh_rate>300</g_refresh_rate>"));
 }
 
 #[test]
@@ -219,7 +234,10 @@ fn write_xml_copies_into_install_and_driver_directories() {
     assert!(a.exists());
     assert!(b.exists());
     let a_text = std::fs::read_to_string(&a).unwrap().replace("\r\n", "\n");
-    assert_eq!(BundledVddSettings::XML.replace("\r\n", "\n"), a_text);
+    assert_eq!(
+        BundledVddSettings::default_xml().replace("\r\n", "\n"),
+        a_text
+    );
     assert_eq!(
         std::fs::read_to_string(&a).unwrap(),
         std::fs::read_to_string(&b).unwrap()
