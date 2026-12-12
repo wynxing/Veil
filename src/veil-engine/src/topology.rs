@@ -83,15 +83,26 @@ impl PathOps {
         if already_at_origin {
             return (changed, false);
         }
-        for path in remaining_active {
-            if let Some(idx) = Self::source_mode_index(&path, &changed) {
-                let mut source = changed[idx].source_mode();
-                source.position = PointL { x: 0, y: 0 };
-                changed[idx].set_source_mode(source);
-                return (changed, true);
-            }
+        let indices: std::collections::BTreeSet<_> = remaining_active
+            .iter()
+            .filter_map(|p| Self::source_mode_index(p, modes))
+            .collect();
+        let Some(first) = remaining_active
+            .iter()
+            .find_map(|p| Self::source_mode_index(p, modes))
+        else {
+            return (changed, false);
+        };
+        let origin = modes[first].source_mode().position;
+        for idx in indices {
+            let mut source = changed[idx].source_mode();
+            source.position = PointL {
+                x: source.position.x.saturating_sub(origin.x),
+                y: source.position.y.saturating_sub(origin.y),
+            };
+            changed[idx].set_source_mode(source);
         }
-        (changed, false)
+        (changed, true)
     }
 
     pub fn source_mode_index(
@@ -100,17 +111,11 @@ impl PathOps {
     ) -> Option<usize> {
         let packed = path.source_info.mode_info_idx;
         let packed_src = (packed >> 16) & 0xFFFF;
-        for idx in [packed_src, packed] {
-            if idx == CcdConstants::DISPLAYCONFIG_PATH_SOURCE_MODE_IDX_INVALID
-                || idx as usize >= modes.len()
-            {
-                continue;
-            }
-            if modes[idx as usize].info_type == CcdConstants::DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-                return Some(idx as usize);
-            }
-        }
-        None
+        let virtual_mode = path.flags & CcdConstants::DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE != 0;
+        let index = if virtual_mode { packed_src } else { packed };
+        let mode = modes.get(index as usize)?;
+        (mode.info_type == CcdConstants::DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .then_some(index as usize)
     }
 
     pub fn active_targets(paths: &[DisplayConfigPathInfo]) -> Vec<(String, u32)> {

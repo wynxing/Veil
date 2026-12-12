@@ -436,9 +436,15 @@ fn send_view(
     } else {
         format!("{}：不可用", CcdConstants::HOTKEY_TEXT)
     };
+    let mut auxiliary = AuxiliaryInstallItem::from_availability(bundled);
+    if auxiliary.visible && auxiliary.enabled {
+        if let Some(detail) = DriverStatus::install_failure() {
+            auxiliary.hint = detail;
+        }
+    }
     let view = View {
         screens,
-        auxiliary: AuxiliaryInstallItem::from_availability(bundled),
+        auxiliary,
         hotkey_status,
         detail: coordinator.status_text.clone(),
         holding,

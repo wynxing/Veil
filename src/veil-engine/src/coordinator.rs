@@ -28,6 +28,22 @@ pub const VDD_PATH_MISSING: &str = "辅助虚拟输出未能出现活动虚拟�
 pub const AUXILIARY_ALREADY_INSTALLED: &str = "辅助虚拟输出已安装。";
 pub const AUXILIARY_PAYLOAD_MISSING: &str = "缺少已校验的辅助虚拟输出驱动包。";
 
+fn install_error(rc: i32) -> String {
+    match rc {
+        1223 => "Windows 权限确认已取消，辅助虚拟输出未安装。",
+        1460 => "辅助程序等待超时，安装状态未知；请等待其结束后重试。",
+        crate::driver_policy::DISABLE_FAILED => {
+            "已检测到辅助设备，但未能禁用。请查看助手日志中的 configRet 后重试。"
+        }
+        crate::driver_policy::DEVICE_MISSING => "安装后辅助设备缺失或未就绪，请检查驱动助手日志。",
+        crate::driver_policy::SETTINGS_FAILED => {
+            "无法写入辅助驱动配置，请检查 vdd_settings.xml 和助手日志。"
+        }
+        _ => INSTALL_VDD_FAILED,
+    }
+    .into()
+}
+
 pub type StartRecoveryHook = Box<dyn FnMut(&str, Option<&str>) -> i32>;
 pub type ConfirmVddHook = Box<dyn FnMut(&str) -> bool>;
 
@@ -410,6 +426,9 @@ impl RecoveryCoordinator {
                     dir.file_name().unwrap_or_default().to_string_lossy()
                 ));
             }
+            if outcome.is_err() || result.as_ref().is_ok_and(|r| r.reason == "error") {
+                self.notify_panel("operation-failed");
+            }
             self.last_outcome = Some(outcome.clone());
             self.is_ready = false;
             self.hotkey_registered = false;
@@ -423,6 +442,7 @@ impl RecoveryCoordinator {
                     self.disable_bundled_vdd_after_session(result.as_ref().ok());
                 }
                 if self.vdd_owned {
+                    self.notify_panel("cleanup-failed");
                     self.last_outcome = Some(Err(RestoreError::Failed(
                         self.status_text
                             .clone()
@@ -480,9 +500,10 @@ impl RecoveryCoordinator {
         let Some(dir) = self.directory.clone() else {
             return;
         };
-        if self.vdd_request_served.as_ref() == Some(&dir)
+        if self.pending_release != 0
+            || self.vdd_request_served.as_ref() == Some(&dir)
             || !SessionPaths::vdd_request(&dir).exists()
-            || SessionPaths::result(&dir).exists()
+            || self.session_ending()
         {
             return;
         }
@@ -549,11 +570,7 @@ impl RecoveryCoordinator {
         self.log_operation("vdd-resolution", &note, None);
         let helper_rc = self.run_helper("install-driver");
         if helper_rc != 0 {
-            return Some(match helper_rc {
-                1223 => "Windows 权限确认已取消，辅助虚拟输出未安装。".into(),
-                1460 => "辅助程序等待超时，安装状态未知；请等待其结束后重试。".into(),
-                _ => INSTALL_VDD_FAILED.into(),
-            });
+            return Some(install_error(helper_rc));
         }
         None
     }
@@ -718,6 +735,16 @@ impl RecoveryCoordinator {
         timeout: Duration,
     ) -> Result<RestoreOutcome, RestoreError> {
         if self.directory.is_none() {
+            let snapshot = self
+                .ccd
+                .query_snapshot(CcdConstants::QUERY_FLAGS)
+                .map_err(RestoreError::Failed)?;
+            if snapshot.active_physical().next().is_none() {
+                return Err(RestoreError::Failed(
+                    "当前没有可确认的活动物理屏，也没有可回放的会话。请检查 Windows 显示设置。"
+                        .into(),
+                ));
+            }
             return self
                 .last_outcome
                 .clone()
@@ -779,6 +806,13 @@ impl RecoveryCoordinator {
         }
         let error = self.apply_intent_inner(selected);
         if let Some(e) = &error {
+            // 热键已经结束本轮时，不再自动重试刚被用户取消的清理。
+            if self.result_consumed && self.cleanup_attempted && self.vdd_owned {
+                return Some(format!(
+                    "{e} {}",
+                    self.status_text.as_deref().unwrap_or(DISABLE_VDD_FAILED)
+                ));
+            }
             if self.directory.is_some() || self.vdd_owned {
                 if self.directory.is_none() {
                     if let Err(setup) = self.prepare_directory() {
@@ -846,11 +880,7 @@ impl RecoveryCoordinator {
             if plan.action == KeepOffAction::InstallBundledVdd {
                 let helper_rc = self.run_helper("install-driver");
                 if helper_rc != 0 {
-                    return Some(match helper_rc {
-                        1223 => "Windows 权限确认已取消。".into(),
-                        1460 => "辅助程序等待超时，安装状态未知。".into(),
-                        _ => INSTALL_VDD_FAILED.into(),
-                    });
+                    return Some(install_error(helper_rc));
                 }
             }
             // Mark cleanup responsibility before launching: failure may be partial.
@@ -875,8 +905,15 @@ impl RecoveryCoordinator {
                     }
                 }
             }
+            if self.session_ending() || (self.hooks.cancel_requested)() {
+                return Some("已取消本次辅助输出启用。".into());
+            }
             self.log_operation("vdd-resolution", &resolution_note, None);
             let helper_rc = self.run_helper("enable");
+            if self.session_ending() {
+                self.poll();
+                return Some("已收到恢复请求，停止启用后的关屏操作。".into());
+            }
             if helper_rc != 0 {
                 return Some(match helper_rc {
                     1223 => "Windows 权限确认已取消。".into(),
@@ -891,14 +928,25 @@ impl RecoveryCoordinator {
             let wait_started = Instant::now();
             let wait_until = Instant::now() + self.hooks.virtual_path_wait;
             let mut activation_attempted = false;
+            let mut transient_failures = 0;
             let mut activation_failure: Option<String> = None;
             let mut inactive_bundled = 0usize;
             while Instant::now() < wait_until {
+                if self.session_ending() {
+                    self.poll();
+                    return Some("恢复已开始，停止等待辅助路径。".into());
+                }
                 if (self.hooks.cancel_requested)() {
                     return Some("已取消本次保持关闭请求；正在恢复并清理辅助输出。".into());
                 }
                 snapshot = match self.ccd.query_snapshot(CcdConstants::QUERY_FLAGS) {
                     Ok(s) => s,
+                    Err(e) if transient_failures < 3 => {
+                        transient_failures += 1;
+                        self.log_operation("vdd-query-retry", &e, None);
+                        std::thread::sleep(Duration::from_millis(150));
+                        continue;
+                    }
                     Err(e) => return Some(e),
                 };
                 if snapshot.has_active_bundled_vdd() {
@@ -919,6 +967,9 @@ impl RecoveryCoordinator {
                         .iter()
                         .filter(|row| row.is_bundled_vdd() && !row.active)
                         .count();
+                    if self.session_ending() || (self.hooks.cancel_requested)() {
+                        return Some("已中止本次辅助路径激活。".into());
+                    }
                     match crate::vdd_activation::activate_inactive_bundled_path(
                         self.ccd.as_ref(),
                         &active_frame,
@@ -1038,6 +1089,17 @@ impl RecoveryCoordinator {
         )
     }
 
+    fn session_ending(&self) -> bool {
+        self.directory.as_ref().is_some_and(|d| {
+            SessionPaths::result(d).exists()
+                || SessionPaths::release(d).exists()
+                || JsonUtil::try_read::<crate::HeartbeatFile>(SessionPaths::heartbeat(d))
+                    .is_some_and(|h| {
+                        matches!(h.state, RecoveryState::Restoring | RecoveryState::Finished)
+                    })
+        })
+    }
+
     fn early_intent_is_current(&self, request_id: u64, selected: &[ScreenIdentity]) -> bool {
         let matches = |intent: &IntentFile| {
             intent.request_id == request_id
@@ -1108,7 +1170,11 @@ impl RecoveryCoordinator {
 
     fn ensure_recovery(&mut self) -> Option<String> {
         self.progress("正在等待恢复进程和紧急热键就绪");
+        let original = self.directory.clone();
         self.poll();
+        if original != self.directory || self.session_ending() {
+            return Some("原会话已经恢复，取消旧关屏请求。".into());
+        }
         if matches!(self.last_outcome, Some(Err(_))) {
             return Some("恢复未完成，拒绝新的关屏。".into());
         }
@@ -1129,6 +1195,13 @@ impl RecoveryCoordinator {
         let mut ready: Option<ReadyFile> = None;
         while Instant::now() < deadline {
             ready = JsonUtil::try_read(SessionPaths::ready(&dir));
+            if let Some(result) = JsonUtil::try_read::<ResultFile>(SessionPaths::result(&dir)) {
+                return Some(
+                    result
+                        .error
+                        .unwrap_or_else(|| "恢复进程在就绪前结束。".into()),
+                );
+            }
             if ready.is_some() {
                 break;
             }
@@ -1220,18 +1293,36 @@ impl RecoveryCoordinator {
             return;
         }
         let rc = self.run_helper("disable");
-        self.log_operation("cleanup-end", "disable-owned-vdd", Some(rc));
-        if rc != 0 {
-            let detail = match rc {
-                1223 => "辅助虚拟输出清理已取消，请点恢复全部重试。".to_string(),
-                1460 => "辅助虚拟输出清理超时，状态未知；请确认后重试恢复全部。".to_string(),
-                _ => format!("{DISABLE_VDD_FAILED} 返回码 {rc}；请点恢复全部重试。"),
-            };
-            self.status_text = Some(detail.clone());
-            self.last_outcome = Some(Err(RestoreError::Failed(detail)));
-        } else {
-            self.vdd_owned = false;
+        if rc == 0 {
+            for attempt in 0..10 {
+                if self
+                    .ccd
+                    .query_snapshot(CcdConstants::QUERY_FLAGS)
+                    .is_ok_and(|s| {
+                        s.active_physical().next().is_some() && !s.has_active_bundled_vdd()
+                    })
+                {
+                    self.log_operation("cleanup-end", "disable-owned-vdd", Some(0));
+                    self.vdd_owned = false;
+                    return;
+                }
+                if attempt < 9 {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+            self.log_operation("cleanup-end", "cleanup-unconfirmed", None);
+            self.status_text =
+                Some("未确认辅助路径已消失且物理屏仍在显示，请重试恢复全部。".into());
+            return;
         }
+        self.log_operation("cleanup-end", "disable-owned-vdd", Some(rc));
+        let detail = match rc {
+            1223 => "辅助虚拟输出清理已取消，请点恢复全部重试。".to_string(),
+            1460 => "辅助虚拟输出清理超时，状态未知；请确认后重试恢复全部。".to_string(),
+            _ => format!("{DISABLE_VDD_FAILED} 返回码 {rc}；请点恢复全部重试。"),
+        };
+        self.status_text = Some(detail.clone());
+        self.last_outcome = Some(Err(RestoreError::Failed(detail)));
     }
 
     fn complete_cleanup(&mut self) {
@@ -1289,6 +1380,10 @@ fn run_driver_helper_process(verb: &str) -> Result<i32, String> {
 pub struct DriverStatus;
 
 impl DriverStatus {
+    pub fn install_failure() -> Option<String> {
+        JsonUtil::try_read::<i32>(crate::payload::current_exe_dir().join("install-error.json"))
+            .map(install_error)
+    }
     pub fn payload_present() -> bool {
         crate::payload::payload_present()
     }

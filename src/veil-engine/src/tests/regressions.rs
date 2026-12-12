@@ -1,4 +1,4 @@
-//! Veil 1.1.1 的诊断用例。加载方法和预期失败见同目录 README.md。
+//! Veil 1.1.1 恢复和安装审查的回归用例。
 //! 所有拓扑、设备操作、热键和时钟均使用模拟对象。临时文件由测试夹具管理。
 use super::support::*;
 use crate::fakes::{self, SharedClock, SharedParent};
@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 #[test]
 fn cleanup_zero_must_verify_path() {
-    let (mut co, ccd, dir, calls) = owned_coordinator(0);
+    let (mut co, ccd, dir, calls) = owned_fixture(vec![0], false);
     let temp = TempSession(dir.borrow().clone().into());
     let mut r = complete_result();
     r.reason = "hotkey".into();
@@ -361,7 +361,8 @@ fn hotkey_during_second_enable_should_end_the_request() {
         worker.borrow_mut().as_mut().unwrap().tick();
         co.poll();
     }
-    println!("助手调用顺序 {:?}", calls.borrow());
+    assert_eq!(&*calls.borrow(), &["enable", "disable"]);
+    assert_eq!(starts.borrow().len(), 1);
     let on = ccd
         .rows()
         .iter()
@@ -373,4 +374,32 @@ fn hotkey_during_second_enable_should_end_the_request() {
         "热键恢复两屏后剩余活动物理屏 {on}，累计启动恢复进程 {} 次，第二次关屏返回 {second:?}",
         starts.borrow().len()
     );
+}
+
+#[test]
+fn physical_screen_allows_idle_restore_and_exit() {
+    let hooks = coord_hooks(
+        Default::default(),
+        Default::default(),
+        true,
+        false,
+        None,
+        Duration::ZERO,
+    );
+    let mut co = RecoveryCoordinator::new(Box::new(dual_physical()), hooks);
+    assert!(co.restore_all_and_wait(Duration::ZERO).is_ok());
+}
+
+#[test]
+fn hotkey_cleanup_success_confirms_removal_without_reopening() {
+    let (mut co, ccd, dir, _) = owned_coordinator(0);
+    let temp = TempSession(dir.borrow().clone().into());
+    let mut result = complete_result();
+    result.reason = "hotkey".into();
+    result.ok = true;
+    JsonUtil::write_atomic(SessionPaths::result(&temp.0), &result).unwrap();
+    co.poll();
+    assert!(!co.has_session());
+    assert!(!co.take_should_show_panel());
+    assert!(!ccd.rows()[1].active);
 }

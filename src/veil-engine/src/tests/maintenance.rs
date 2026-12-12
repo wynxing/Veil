@@ -143,9 +143,9 @@ fn maintenance_gate_blocks_true_and_unknown_states() {
 fn uninstall_actions_check_results_before_removal_and_hold_marker_through_commit() {
     let xml = include_str!("../../../../installer/Veil.Setup/Package.wxs");
     assert!(xml.contains("Id=\"RestoreDisplays\""));
-    assert!(xml.contains("Condition=\"REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE\""));
+    assert!(xml.contains("Condition=\"REMOVE=&quot;ALL&quot;\""));
     assert!(xml.contains("Id=\"InstallVdd\""));
-    assert!(xml.contains("ExeCommand=\"install-driver\""));
+    assert!(xml.contains("ExeCommand=\"install-msi\""));
     assert!(xml.contains("Return=\"ignore\""));
     assert!(xml.contains("ComponentGroupRef Id=\"VddFiles\""));
     assert!(xml.contains("Feature Id=\"App\""));
@@ -153,11 +153,15 @@ fn uninstall_actions_check_results_before_removal_and_hold_marker_through_commit
     assert!(xml.contains("Condition=\"NOT Installed AND INSTALLVDD=1\""));
     assert!(xml.contains("Action=\"UninstallVdd\" After=\"RestoreDisplays\""));
     assert!(xml.contains("Action=\"RestoreDisplays\" After=\"BeginMaintenance\""));
-    assert!(xml.contains("Id=\"SweepHistoricalSessions\""));
+    assert!(xml.contains("Id=\"CheckUpgrade\""));
     assert!(xml.contains("Before=\"RemoveExistingProducts\""));
     assert!(xml.contains("WIX_UPGRADE_DETECTED"));
     assert!(xml.contains("Execute=\"commit\""));
     assert!(xml.contains("Execute=\"rollback\""));
+    assert!(xml.contains("ExeCommand=\"rollback-msi\""));
+    let retire = include_str!("../../../veil-driver-helper/src/retire.rs");
+    assert!(!retire.contains("taskkill") && !retire.contains("MsiDatabaseCommit"));
+    assert!(retire.contains("check_upgrade()?"));
     let bundle = include_str!("../../../../installer/Veil.Bundle/Bundle.wxs");
     assert!(bundle.contains("Id=\"RetireOldVeil\""));
     assert!(bundle.contains("retire-old"));

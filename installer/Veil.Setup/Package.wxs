@@ -37,27 +37,30 @@
                   Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="CommitMaintenance" BinaryRef="MaintenanceHelper" ExeCommand="end-maintenance"
                   Execute="commit" Impersonate="no" Return="check" />
-    <CustomAction Id="SweepHistoricalSessions" BinaryRef="MaintenanceHelper" ExeCommand="sweep-sessions"
-                  Execute="immediate" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="CheckUpgrade" BinaryRef="MaintenanceHelper" ExeCommand="check-upgrade"
+                  Execute="immediate" Impersonate="yes" Return="check" />
     <CustomAction Id="RestoreDisplays" BinaryRef="MaintenanceHelper" ExeCommand='restore-displays "[#VeilAppExe]"'
                   Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="RollbackVdd" FileRef="VeilDriverHelperExe" ExeCommand="uninstall-driver"
+    <CustomAction Id="RollbackVdd" FileRef="VeilDriverHelperExe" ExeCommand="rollback-msi"
                   Execute="rollback" Impersonate="no" Return="check" />
-    <CustomAction Id="InstallVdd" FileRef="VeilDriverHelperExe" ExeCommand="install-driver"
+    <CustomAction Id="InstallVdd" FileRef="VeilDriverHelperExe" ExeCommand="install-msi"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="CommitVdd" FileRef="VeilDriverHelperExe" ExeCommand="commit-msi"
+                  Execute="commit" Impersonate="no" Return="check" />
     <CustomAction Id="UninstallVdd" FileRef="VeilDriverHelperExe" ExeCommand="uninstall-driver"
                   Execute="deferred" Impersonate="no" Return="check" />
 
     <InstallExecuteSequence>
       <Custom Action="ValidateInstallPath" Before="InstallInitialize" Condition="NOT Installed" />
-      <Custom Action="SweepHistoricalSessions" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="CheckUpgrade" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       <Custom Action="RollbackMaintenance" After="InstallInitialize" />
       <Custom Action="BeginMaintenance" After="RollbackMaintenance" />
-      <Custom Action="RestoreDisplays" After="BeginMaintenance" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RestoreDisplays" After="BeginMaintenance" Condition="REMOVE=&quot;ALL&quot;" />
       <Custom Action="UninstallVdd" After="RestoreDisplays" Condition="REMOVE=&quot;ALL&quot;" />
       <Custom Action="CommitMaintenance" After="UninstallVdd" />
       <Custom Action="RollbackVdd" After="InstallFiles" Condition="NOT Installed AND INSTALLVDD=1" />
       <Custom Action="InstallVdd" After="RollbackVdd" Condition="NOT Installed AND INSTALLVDD=1" />
+      <Custom Action="CommitVdd" After="InstallVdd" Condition="NOT Installed AND INSTALLVDD=1" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

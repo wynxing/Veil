@@ -72,8 +72,7 @@ pub(crate) fn idle_response(effect: PanelEffect) -> IdleAction {
 }
 
 /// Tray commands observed while no window exists. Open only asks for a window.
-/// Restore and exit are replayed after the window is created so the existing
-/// submit path still runs.
+/// Restore and exit are submitted before rebuilding the window.
 pub(crate) fn classify_tray_commands(commands: &[TrayCommand]) -> (bool, Vec<TrayCommand>) {
     let mut present = false;
     let mut deferred = Vec::new();
@@ -436,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_restore_and_exit_are_replayed_after_the_window_returns() {
+    fn tray_restore_and_exit_are_deduplicated_before_reopening() {
         let (present, deferred) = classify_tray_commands(&[
             TrayCommand::Open,
             TrayCommand::RestoreAll,

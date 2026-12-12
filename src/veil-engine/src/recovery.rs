@@ -83,6 +83,7 @@ pub struct RecoverySession {
     previous: f64,
     suspended: bool,
     last_intent_text: Option<String>,
+    confirmation_pending: bool,
     expected_targets: Option<Vec<(String, u32)>>,
     intent: IntentFile,
     pub result: ResultFile,
@@ -117,6 +118,7 @@ impl RecoverySession {
             previous: 0.0,
             suspended: false,
             last_intent_text: None,
+            confirmation_pending: false,
             expected_targets: None,
             intent: IntentFile::default(),
             result: ResultFile {
@@ -193,7 +195,7 @@ impl RecoverySession {
             return Err("topology changed since save".into());
         }
         if !self.opt.hotkey.try_register() {
-            self.fail("error", Some("RegisterHotKey failed"), false);
+            self.fail("error", Some("紧急热键不可用，请检查快捷键冲突。"), false);
             return Ok(());
         }
         self.hotkey_registered = true;
@@ -338,21 +340,25 @@ impl RecoverySession {
                 );
             }
         }
-        if self.suspended {
-            self.previous = now;
-            return Ok(());
-        }
-        if self.waiting_vdd {
+        // 超时分支只做恢复，保留原中断原因和设备诊断。
+        if self.waiting_vdd && now - self.vdd_wait_start > self.opt.vdd_wait_seconds {
             self.tick_waiting_vdd(now);
             return Ok(());
         }
         if now - self.previous > self.opt.gap_seconds {
+            self.suspended = false;
             self.handle_interrupt("execution-gap");
             return Ok(());
         }
-        self.previous = now;
+        if self.suspended {
+            return Ok(());
+        }
         if crate::maintenance::is_active()? {
             self.finish("maintenance", true);
+            return Ok(());
+        }
+        if self.waiting_vdd {
+            self.tick_waiting_vdd(now);
             return Ok(());
         }
         self.apply_intent_if_needed();
@@ -366,6 +372,9 @@ impl RecoverySession {
             if let Some(expected) = self.expected_targets.clone() {
                 let frame = self.opt.ccd.capture(CcdConstants::QUERY_FLAGS)?;
                 let current = PathOps::active_targets(&frame.paths);
+                if current == expected && self.confirmation_pending {
+                    self.write_heartbeat("已保持关闭。", None, false);
+                }
                 if current != expected {
                     let selected: Vec<_> = self
                         .intent
@@ -638,7 +647,9 @@ impl RecoverySession {
             .cloned()
             .collect();
         if still_active.is_empty() {
-            if frame.snapshot.active_paths().next().is_some() {
+            if frame.snapshot.active_physical().next().is_some()
+                || frame.snapshot.has_active_bundled_vdd()
+            {
                 self.state = RecoveryState::Holding;
                 self.holding = true;
                 self.expected_targets = Some(PathOps::active_targets(&frame.paths));
@@ -1029,10 +1040,9 @@ impl RecoverySession {
             .map(|x| x.to_identity())
             .collect();
         let selected = selected.unwrap_or(&owned);
-        let snapshot = self
-            .opt
-            .ccd
-            .capture(CcdConstants::QUERY_FLAGS)
+        let captured = self.opt.ccd.capture(CcdConstants::QUERY_FLAGS);
+        let unknown = captured.is_err();
+        let snapshot = captured
             .map(|f| f.snapshot)
             .unwrap_or_else(|_| DisplaySnapshot::new(vec![], 0));
         let previous =
@@ -1121,6 +1131,8 @@ impl RecoverySession {
                 wanted: WantedState::KeepOff,
                 confirmed: if failed {
                     ConfirmedState::Failed
+                } else if unknown {
+                    ConfirmedState::Unknown
                 } else if self.holding {
                     ConfirmedState::Off
                 } else {
@@ -1129,6 +1141,11 @@ impl RecoverySession {
                 detail: detail.into(),
             });
         }
+        self.confirmation_pending = self.holding
+            && (unknown
+                || screens
+                    .iter()
+                    .any(|s| s.confirmed == ConfirmedState::Pending));
         let _ = JsonUtil::write_atomic(
             SessionPaths::heartbeat(&self.opt.directory),
             &HeartbeatFile {
@@ -1483,7 +1500,7 @@ impl RecoverySession {
 }
 
 fn keep_off_still_holds(snapshot: &DisplaySnapshot, selected: &[ScreenIdentity]) -> bool {
-    if snapshot.active_paths().next().is_none() {
+    if snapshot.active_physical().next().is_none() && !snapshot.has_active_bundled_vdd() {
         return false;
     }
     for id in selected {

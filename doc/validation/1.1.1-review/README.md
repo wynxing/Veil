@@ -1,6 +1,8 @@
 # Veil 1.1.1 屏幕恢复与安装可靠性审查
 
-2026-12-12 · 基线 `c2119f7` · Windows x64 · 仅分析，未修复产品代码
+2026-12-12 · 基线 `c2119f7` · Windows x64 · 本文记录修复前的行为
+
+**后续进展**　诊断用例已迁入[常规回归测试](../../../src/veil-engine/src/tests/regressions.rs)。修复后的自动化结果见[支持与诊断](../support-and-diagnostics.md)。本页下文保留原审查结论。
 
 **优先处理热键恢复后再次关屏，以及升级时丢失恢复进程的问题。** 两者都可能让用户失去物理画面。前者已在模拟中稳定复现，后者由代码路径确认，仍需真实升级验证。安装方面，已有一次历史记录能定位到设备创建之后的禁用步骤。没有足够样本估算发生概率。
 
@@ -18,7 +20,7 @@
 
 ### P0　热键已恢复两块屏，旧请求还能再次关光
 
-**模拟复现。** [用例](review_probes.rs#L298)使用两个模拟物理输出。先关闭 A，再请求关闭 B，在启用 MTT 的助手返回前由恢复进程处理热键。确认 A、B 均已恢复后，模拟助手成功返回，后续助手调用也均允许成功。5 轮都观察到 `enable → disable → enable`，累计启动两次恢复进程，最后活动物理路径从 2 降为 0。这个顺序说明存在竞态，真实系统的授权结果、设备时延会影响是否触发。
+**模拟复现。** [用例](../../../src/veil-engine/src/tests/regressions.rs#L298)使用两个模拟物理输出。先关闭 A，再请求关闭 B，在启用 MTT 的助手返回前由恢复进程处理热键。确认 A、B 均已恢复后，模拟助手成功返回，后续助手调用也均允许成功。5 轮都观察到 `enable → disable → enable`，累计启动两次恢复进程，最后活动物理路径从 2 降为 0。这个顺序说明存在竞态，真实系统的授权结果、设备时延会影响是否触发。
 
 - [coordinator.rs](../../../src/veil-engine/src/coordinator.rs#L856) 在关闭第二块时先写关屏意图，再等待助手。此时 [recovery.rs](../../../src/veil-engine/src/recovery.rs#L274) 可以先完成紧急恢复。
 - 助手返回后，[预检与再次发布](../../../src/veil-engine/src/coordinator.rs#L997)仅在特殊的“已关闭”分支校验旧请求。物理屏刚恢复时可通过普通预检。
@@ -61,21 +63,21 @@
 
 | 优先级 | 用例及代码 | 观察结果和修复方向 |
 | --- | --- | --- |
-| P0 | [热键与第二次启用](review_probes.rs#L298) · coordinator.rs 856–885、1035–1079、1109–1154 | 热键恢复后旧操作重新关光，详见第一节 |
-| P0 | [无会话且只剩虚拟屏](review_probes.rs#L37) · coordinator.rs 716–729 | 新协调器没有会话就返回 `Complete`。App 的“恢复全部”和正常退出均走此分支。应复查物理输出，无可信基线时明确告知无法确认，保留现有输出 |
-| P0 | [仅剩第三方虚拟路径](review_probes.rs#L83) · recovery.rs 366–390、1485–1501 | 剩余物理屏消失后，只要还有任意活动路径且选中屏未亮，就继续 `Holding`。应重新验证剩余目标类型，丢失有效退路时结束保持并恢复 |
-| P1 | [等待 MTT 时出现执行间隙](review_probes.rs#L199) · recovery.rs 345–352 | 等待分支早于 3 秒间隙检查，模拟停顿 5 秒后仍关屏。先处理中断，再决定能否继续旧请求 |
-| P1 | [遗漏恢复通知](review_probes.rs#L220) · recovery.rs 306–352 | 收到挂起但没有收到唤醒通知，模拟跨过 60 秒后仍跳过间隙判断。应在确认已恢复执行后结束旧要求 |
-| P1 | [恢复时残留启用请求](review_probes.rs#L254) · coordinator.rs 352、479–518、657–700 | 写出 `release.json` 后仍可处理旧 `vdd-request.json` 并调用 `enable`。按请求编号和终止状态丢弃过期工作 |
-| P1 | [清理返回 0 但路径仍在](review_probes.rs#L9) · coordinator.rs 1208–1244 | 模拟助手返回 0 而 MTT 仍活动时，会话被释放。助手在没有匹配实例时也可能返回 0。应限时复查本次管理的路径和设备状态，未确认时保留重试 |
-| P1 | [热键后清理取消](review_probes.rs#L25) · coordinator.rs 383–434 | 取消清理后保留了阻塞原因，但没有请求显示面板。应通知一次并保留只重试清理的入口 |
-| P1 | [恢复进程意外退出](review_probes.rs#L60) · coordinator.rs 319–352 | 生成失败结果却未请求面板，原热键随进程退出。应主动呈现失败状态和独立恢复入口 |
-| P1 | [关屏失败后回滚成功](review_probes.rs#L277) · coordinator.rs 376–434 | `reason=error` 且恢复完成时没有请求面板。App 在意图提交后即可收起，应区分关屏结果和回滚结果 |
-| P1 | [身份信息缺失](review_probes.rs#L290) · native.rs 584–600、714–764，capability.rs 250–268 | 模拟非内置且身份字符串全空，分类为外接物理屏。不能以未知输出作为清理最后退路的依据。此用例没有证明真实 MTT 发生过误分类 |
-| P1 | [普通模式下的索引](review_probes.rs#L109) · topology.rs 98–115 | 完整索引为 1、模式 0 也是源时错误选中 0。按 [Windows 源模式定义](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-displayconfig_path_source_info) 区分普通与虚拟模式索引，并核对适配器和源 ID |
-| P2 | [三屏关闭主屏后的间距](review_probes.rs#L122) · topology.rs 65–96 | 两个剩余源横坐标从 1920、3840 变为 0、3840。建议整体平移并对克隆源去重。现有测试只统计原点数，实际驱动是否拒绝该布局有待验证 |
-| P2 | [短暂旧快照](review_probes.rs#L170) · recovery.rs 362–394、782–805、1024–1143 | 首次心跳读取旧状态，路径稳定后再执行 20 轮仍是 `Pending`。应在状态稳定后补发确认，查询失败时保持未知 |
-| P2 | [双目录配置冲突](review_probes.rs#L148) · vdd_mode.rs 98–137 | 第二处写入被拒，第一处已有文件被改写，详见第二节 |
+| P0 | [热键与第二次启用](../../../src/veil-engine/src/tests/regressions.rs#L298) · coordinator.rs 856–885、1035–1079、1109–1154 | 热键恢复后旧操作重新关光，详见第一节 |
+| P0 | [无会话且只剩虚拟屏](../../../src/veil-engine/src/tests/regressions.rs#L37) · coordinator.rs 716–729 | 新协调器没有会话就返回 `Complete`。App 的“恢复全部”和正常退出均走此分支。应复查物理输出，无可信基线时明确告知无法确认，保留现有输出 |
+| P0 | [仅剩第三方虚拟路径](../../../src/veil-engine/src/tests/regressions.rs#L83) · recovery.rs 366–390、1485–1501 | 剩余物理屏消失后，只要还有任意活动路径且选中屏未亮，就继续 `Holding`。应重新验证剩余目标类型，丢失有效退路时结束保持并恢复 |
+| P1 | [等待 MTT 时出现执行间隙](../../../src/veil-engine/src/tests/regressions.rs#L199) · recovery.rs 345–352 | 等待分支早于 3 秒间隙检查，模拟停顿 5 秒后仍关屏。先处理中断，再决定能否继续旧请求 |
+| P1 | [遗漏恢复通知](../../../src/veil-engine/src/tests/regressions.rs#L220) · recovery.rs 306–352 | 收到挂起但没有收到唤醒通知，模拟跨过 60 秒后仍跳过间隙判断。应在确认已恢复执行后结束旧要求 |
+| P1 | [恢复时残留启用请求](../../../src/veil-engine/src/tests/regressions.rs#L254) · coordinator.rs 352、479–518、657–700 | 写出 `release.json` 后仍可处理旧 `vdd-request.json` 并调用 `enable`。按请求编号和终止状态丢弃过期工作 |
+| P1 | [清理返回 0 但路径仍在](../../../src/veil-engine/src/tests/regressions.rs#L9) · coordinator.rs 1208–1244 | 模拟助手返回 0 而 MTT 仍活动时，会话被释放。助手在没有匹配实例时也可能返回 0。应限时复查本次管理的路径和设备状态，未确认时保留重试 |
+| P1 | [热键后清理取消](../../../src/veil-engine/src/tests/regressions.rs#L25) · coordinator.rs 383–434 | 取消清理后保留了阻塞原因，但没有请求显示面板。应通知一次并保留只重试清理的入口 |
+| P1 | [恢复进程意外退出](../../../src/veil-engine/src/tests/regressions.rs#L60) · coordinator.rs 319–352 | 生成失败结果却未请求面板，原热键随进程退出。应主动呈现失败状态和独立恢复入口 |
+| P1 | [关屏失败后回滚成功](../../../src/veil-engine/src/tests/regressions.rs#L277) · coordinator.rs 376–434 | `reason=error` 且恢复完成时没有请求面板。App 在意图提交后即可收起，应区分关屏结果和回滚结果 |
+| P1 | [身份信息缺失](../../../src/veil-engine/src/tests/regressions.rs#L290) · native.rs 584–600、714–764，capability.rs 250–268 | 模拟非内置且身份字符串全空，分类为外接物理屏。不能以未知输出作为清理最后退路的依据。此用例没有证明真实 MTT 发生过误分类 |
+| P1 | [普通模式下的索引](../../../src/veil-engine/src/tests/regressions.rs#L109) · topology.rs 98–115 | 完整索引为 1、模式 0 也是源时错误选中 0。按 [Windows 源模式定义](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-displayconfig_path_source_info) 区分普通与虚拟模式索引，并核对适配器和源 ID |
+| P2 | [三屏关闭主屏后的间距](../../../src/veil-engine/src/tests/regressions.rs#L122) · topology.rs 65–96 | 两个剩余源横坐标从 1920、3840 变为 0、3840。建议整体平移并对克隆源去重。现有测试只统计原点数，实际驱动是否拒绝该布局有待验证 |
+| P2 | [短暂旧快照](../../../src/veil-engine/src/tests/regressions.rs#L170) · recovery.rs 362–394、782–805、1024–1143 | 首次心跳读取旧状态，路径稳定后再执行 20 轮仍是 `Pending`。应在状态稳定后补发确认，查询失败时保持未知 |
+| P2 | [双目录配置冲突](../../../src/veil-engine/src/tests/regressions.rs#L148) · vdd_mode.rs 98–137 | 第二处写入被拒，第一处已有文件被改写，详见第二节 |
 
 ### 其他静态发现
 
@@ -89,18 +91,13 @@
 
 基线工作区测试通过 218 项（App 43、引擎 175），格式检查、工作区全目标 Clippy 拒绝警告、发布预检均通过。两个独立二进制目标在 Cargo 配置中关闭了自身测试，现有测试没有执行真实安装、禁用和升级。
 
-[诊断代码](review_probes.rs) 独立于常规测试。要复查，在干净的临时工作树中，将下列两行临时加到 `src/veil-engine/src/tests/mod.rs` 末尾，使用现有模拟夹具。复核后撤销这两行。
-
-```rust
-#[path = "../../../../doc/validation/1.1.1-review/review_probes.rs"]
-mod review_probes;
-```
+修复后的分支可直接运行以下命令。
 
 ```powershell
-cargo test --manifest-path src/Cargo.toml --locked -p veil-engine review_probes -- --nocapture --test-threads=1
+cargo test --manifest-path src/Cargo.toml --locked -p veil-engine regressions -- --test-threads=1
 ```
 
-当前基线按上述方式连续 5 轮，每轮 15 个目标断言均失败。用例刻意构造边界条件，不能按 100% 的真实故障率解读。修复时逐项纳入常规回归，并为正常路径和授权取消补充对照。
+修复前的诊断版本连续运行 5 轮，每轮 15 个目标断言均失败。用例刻意构造边界条件，不能按 100% 的真实故障率解读。当前常规测试另有正常恢复和清理成功的对照。
 
 建议在下一次发布前优先验证以下场景。使用有现场恢复手段的测试机，不在仅靠远控连接的工作机上做破坏性切换。
 

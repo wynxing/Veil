@@ -7,7 +7,8 @@ use veil_engine::driver_policy::{
 };
 use veil_engine::{BundledVddSettings, CcdApi, CcdConstants, JsonUtil, Win32CcdApi};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Disable_DevNode, CM_Enable_DevNode, CM_Locate_DevNodeW,
+    CM_Disable_DevNode, CM_Enable_DevNode, CM_Get_DevNode_Status, CM_Locate_DevNodeW,
+    CM_DISABLE_PERSIST, CM_PROB_DISABLED, CR_REMOVE_VETOED,
 };
 mod retire;
 
@@ -47,6 +48,13 @@ fn main() {
             }
         },
         "sweep-sessions" => sweep_sessions(),
+        "check-upgrade" => match retire::check_upgrade() {
+            Ok(()) => 0,
+            Err(err) => {
+                helper_log(&err);
+                1
+            }
+        },
         "retire-old" => {
             if args
                 .get(1)
@@ -54,10 +62,6 @@ fn main() {
             {
                 helper_log("安装目录检查失败，未卸载旧版。");
                 std::process::exit(2);
-            }
-            retire::stop_veil_apps();
-            if sweep_sessions() != 0 {
-                helper_log("sweep-sessions 未完成，继续卸旧版。");
             }
             match retire::retire_old_products() {
                 Ok(()) => 0,
@@ -72,7 +76,13 @@ fn main() {
         "status" => status(),
         "enable" => enable_all(),
         "disable" => disable_all(),
-        "install-driver" => install_driver(),
+        "install-driver" => install_driver(false),
+        "install-msi" => install_driver(true),
+        "rollback-msi" => rollback_msi(),
+        "commit-msi" => {
+            let _ = std::fs::remove_file(rollback_path());
+            0
+        }
         "uninstall-driver" => uninstall_driver(),
         _ => {
             eprintln!("unknown verb {verb}");
@@ -187,16 +197,62 @@ fn checked_owned_ids() -> Result<Vec<String>, String> {
         .filter(|id| current.iter().any(|c| c.eq_ignore_ascii_case(id)))
         .collect())
 }
-fn install_driver() -> i32 {
-    match install_driver_inner() {
-        Ok(()) => 0,
-        Err(e) => {
-            helper_log(&e);
-            2
+fn rollback_path() -> PathBuf {
+    ownership_path().with_file_name("rollback-created.json")
+}
+struct InstallError(i32, String);
+impl From<String> for InstallError {
+    fn from(detail: String) -> Self {
+        Self(2, detail)
+    }
+}
+fn install_driver(msi: bool) -> i32 {
+    let failure = ownership_path().with_file_name("install-error.json");
+    match install_driver_inner(msi) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(failure);
+            0
+        }
+        Err(InstallError(code, detail)) => {
+            helper_log(&detail);
+            let _ = JsonUtil::write_atomic(failure, &code);
+            code
         }
     }
 }
-fn install_driver_inner() -> Result<(), String> {
+fn rollback_msi() -> i32 {
+    let _ = std::fs::remove_file(ownership_path().with_file_name("install-error.json"));
+    let path = rollback_path();
+    if !path.exists() {
+        return 0;
+    }
+    let Ok(created) = JsonUtil::read::<Vec<String>>(&path) else {
+        return 2;
+    };
+    let Ok(current) = checked_owned_ids() else {
+        return 2;
+    };
+    let ids: Vec<_> = current
+        .into_iter()
+        .filter(|id| created.contains(id))
+        .collect();
+    let rc = remove_instances(&ids);
+    if rc == 0 {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(ownership_path());
+    }
+    rc
+}
+fn install_driver_inner(msi: bool) -> Result<(), InstallError> {
+    use veil_engine::driver_policy::{DEVICE_MISSING, DISABLE_FAILED, SETTINGS_FAILED};
+    if msi {
+        JsonUtil::write_atomic(rollback_path(), &Vec::<String>::new())?;
+    }
+    let _guard = if msi {
+        veil_engine::maintenance::OperationLock::acquire()?
+    } else {
+        veil_engine::maintenance::OperationLock::for_keep_off()?
+    };
     let before = find_instance_ids()?;
     let payload = veil_engine::resolve_payload()
         .ok_or_else(|| "缺少已校验的辅助虚拟输出驱动包，拒绝安装。".to_string())?;
@@ -204,7 +260,8 @@ fn install_driver_inner() -> Result<(), String> {
     let created = BundledVddSettings::write_requested(&[
         &payload.vdd_dir.to_string_lossy(),
         BundledVddSettings::DRIVER_READS_DIRECTORY,
-    ])?;
+    ])
+    .map_err(|err| InstallError(SETTINGS_FAILED, err))?;
     match plan_install_driver(&before) {
         InstallDriverPlan::Adopt(ids) => {
             JsonUtil::write_atomic(ownership_path(), &ids)?;
@@ -218,22 +275,76 @@ fn install_driver_inner() -> Result<(), String> {
                     payload.vdd_dir.join("MttVDD.inf").display()
                 ),
             );
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let ids = find_instance_ids()?;
-            JsonUtil::write_atomic(ownership_path(), &ids)?;
+            helper_log(&format!("install-driver install={rc}"));
+            let mut ids = Vec::new();
+            let mut ready = false;
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                match find_instance_ids() {
+                    Ok(found) => ids = found,
+                    Err(err) => {
+                        helper_log(&err);
+                        continue;
+                    }
+                }
+                if !ids.is_empty() && ids.iter().all(|id| device_ready(id)) {
+                    ready = true;
+                    break;
+                }
+            }
+            if let Err(err) = JsonUtil::write_atomic(ownership_path(), &ids).and_then(|_| {
+                if msi {
+                    JsonUtil::write_atomic(rollback_path(), &ids)
+                } else {
+                    Ok(())
+                }
+            }) {
+                if remove_instances(&ids) == 0 {
+                    BundledVddSettings::rollback_created(&created);
+                }
+                return Err(err.into());
+            }
             let disable_rc = ids.iter().fold(0, |rc, id| rc | change_state(id, false));
-            if let Err(error) = installation_result(rc, disable_rc, ids.len()) {
+            let result = installation_result(rc, disable_rc, ids.len()).and_then(|_| {
+                if ready {
+                    Ok(())
+                } else {
+                    Err("辅助设备未在时限内就绪。".to_string())
+                }
+            });
+            if let Err(error) = result {
                 let cleanup = remove_instances(&ids);
+                helper_log(&format!("install cleanup rc={cleanup}"));
                 if cleanup == 0 {
                     let _ = std::fs::remove_file(ownership_path());
                     BundledVddSettings::rollback_created(&created);
                 }
-                return Err(error);
+                let code = if rc != 0 {
+                    2
+                } else if ids.is_empty() || !ready {
+                    DEVICE_MISSING
+                } else {
+                    DISABLE_FAILED
+                };
+                return Err(InstallError(code, error));
             }
             Ok(())
         }
     }
 }
+fn device_ready(id: &str) -> bool {
+    let mut node = 0;
+    let mut flags = 0;
+    let mut problem = 0;
+    unsafe {
+        CM_Locate_DevNodeW(&mut node, to_wide(id).as_ptr(), 0) == 0
+            && CM_Get_DevNode_Status(&mut flags, &mut problem, node, 0) == 0
+            && (problem == CM_PROB_DISABLED
+                || flags & windows_sys::Win32::Devices::DeviceAndDriverInstallation::DN_STARTED
+                    != 0)
+    }
+}
+
 fn remove_instances(ids: &[String]) -> i32 {
     let pnputil = PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()))
         .join("System32")
@@ -243,6 +354,8 @@ fn remove_instances(ids: &[String]) -> i32 {
     })
 }
 fn uninstall_driver() -> i32 {
+    let _ = std::fs::remove_file(ownership_path().with_file_name("install-error.json"));
+    let _ = std::fs::remove_file(rollback_path());
     if !ownership_path().exists() {
         return 0;
     }
@@ -314,7 +427,11 @@ fn enable_all() -> i32 {
         helper_log(&error);
         return 2;
     }
-    ids.iter().fold(0, |rc, id| rc | change_state(id, true))
+    let rc = ids.iter().fold(0, |rc, id| rc | change_state(id, true));
+    if rc == 0 {
+        let _ = std::fs::remove_file(ownership_path().with_file_name("install-error.json"));
+    }
+    rc
 }
 fn disable_all() -> i32 {
     // Recheck after the UAC round trip, immediately before changing device state.
@@ -349,11 +466,30 @@ fn change_state(instance_id: &str, enable: bool) -> i32 {
         eprintln!("CM_Locate_DevNode {instance_id} -> {locate}");
         return 1;
     }
-    let rc = if enable {
+    let mut status = 0;
+    let mut problem = 0;
+    if !enable
+        && unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev_inst, 0) } == 0
+        && problem == CM_PROB_DISABLED
+    {
+        helper_log("设备已经禁用。");
+        return 0;
+    }
+    let mut rc = if enable {
         unsafe { CM_Enable_DevNode(dev_inst, 0) }
     } else {
-        unsafe { CM_Disable_DevNode(dev_inst, 0) }
+        unsafe { CM_Disable_DevNode(dev_inst, CM_DISABLE_PERSIST) }
     };
+    if !enable {
+        for delay in [300, 600, 1200, 1800] {
+            if rc != CR_REMOVE_VETOED {
+                break;
+            }
+            helper_log(&format!("disable veto configRet={rc} retry_ms={delay}"));
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            rc = unsafe { CM_Disable_DevNode(dev_inst, CM_DISABLE_PERSIST) };
+        }
+    }
     helper_log(&format!(
         "device-change-end instance={instance_id} enable={enable} configRet={rc}"
     ));

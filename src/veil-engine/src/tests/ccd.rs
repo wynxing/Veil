@@ -334,7 +334,7 @@ fn deactivation_preserves_auxiliary_union_and_original() {
 }
 #[test]
 fn remaining_source_moves_to_origin_without_mutating_input() {
-    let remaining = fakes::path(true, true, 1, 1, 1);
+    let remaining = fakes::path(true, true, 1, (1 << 16) | 0xffff, 1);
     let target_mode = DisplayConfigModeInfo {
         info_type: 2,
         ..Default::default()
@@ -375,7 +375,7 @@ fn virtual_packed_source_index_moves_to_origin() {
 fn closing_primary_external_moves_origin() {
     let paths = vec![
         fakes::path(true, true, 1, 0, 1),
-        fakes::path(false, true, 2, 1, 1),
+        fakes::path(false, true, 2, (1 << 16) | 0xffff, 1),
     ];
     let mut modes = vec![DisplayConfigModeInfo::default(); 2];
     modes[0].info_type = 1;
@@ -406,11 +406,11 @@ fn closing_primary_external_moves_origin() {
     assert_eq!(result.remaining_active, 1);
 }
 #[test]
-fn origin_adjust_moves_only_one_remaining_source() {
+fn origin_adjust_places_one_remaining_source_at_zero() {
     let paths = vec![
         fakes::path(true, true, 1, 0, 1),
-        fakes::path(false, true, 2, 1, 1),
-        fakes::path(false, true, 3, 2, 2),
+        fakes::path(false, true, 2, (1 << 16) | 0xffff, 1),
+        fakes::path(false, true, 3, (2 << 16) | 0xffff, 2),
     ];
     let mut modes = vec![DisplayConfigModeInfo::default(); 3];
     for (i, x) in [(0, 100), (1, 200), (2, 300)] {
@@ -440,6 +440,9 @@ fn origin_adjust_moves_only_one_remaining_source() {
         .filter(|m| m.source_mode().position.x == 0 && m.source_mode().position.y == 0)
         .count();
     assert_eq!(moved, 1);
+    assert_eq!(result.modes[0].source_mode().position.x, 100);
+    assert_eq!(result.modes[1].source_mode().position.x, 0);
+    assert_eq!(result.modes[2].source_mode().position.x, 100);
     assert_eq!(result.remaining_active, 2);
 }
 #[test]
