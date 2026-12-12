@@ -130,7 +130,7 @@ fn validate_files(root: &Path, nefcon: &Path, manifest: &Path) -> Result<(), Str
             return Err(format!("缺少 {key}"));
         }
         let expected = files.get(*key).and_then(|v| v.as_str()).unwrap_or("");
-        let actual = sha256_file(&path);
+        let actual = sha256_file(&path)?;
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(format!("哈希不符：{key}"));
         }
@@ -138,9 +138,9 @@ fn validate_files(root: &Path, nefcon: &Path, manifest: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> String {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    hex_upper(&Sha256::digest(bytes))
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("无法读取驱动包文件：{e}"))?;
+    Ok(hex_upper(&Sha256::digest(bytes)))
 }
 
 fn hex_upper(bytes: &[u8]) -> String {

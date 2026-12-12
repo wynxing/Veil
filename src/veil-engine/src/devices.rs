@@ -48,7 +48,14 @@ pub fn enumerate_bundled_instances() -> Result<Vec<String>, String> {
 fn enumerate_display_devices() -> Result<Vec<DisplayDevice>, String> {
     let mut found = Vec::new();
     let guid = DISPLAY_CLASS;
-    let set = unsafe { SetupDiGetClassDevsW(&guid, ptr::null(), ptr::null_mut(), 0) };
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &guid,
+            ptr::null(),
+            ptr::null_mut(),
+            windows_sys::Win32::Devices::DeviceAndDriverInstallation::DIGCF_PRESENT,
+        )
+    };
     if set == INVALID_HANDLE_VALUE as isize {
         return Err("无法枚举显示设备。".into());
     }

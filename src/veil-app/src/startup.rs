@@ -32,39 +32,29 @@ impl Drop for RegKeyGuard {
     }
 }
 
-fn registry_startup_exists(subkey: &str, value_name: &str) -> bool {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-    };
-    let subkey_w = to_wide(subkey);
-    let value_w = to_wide(value_name);
-    let mut key = std::ptr::null_mut();
-    let open = unsafe {
-        RegOpenKeyExW(
+fn registry_startup_matches(subkey: &str, value_name: &str, exe: &Path) -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut data = vec![0u16; 32768];
+    let mut size = (data.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
             HKEY_CURRENT_USER,
-            subkey_w.as_ptr(),
-            0,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-    };
-    if open != ERROR_SUCCESS || key.is_null() {
-        return false;
-    }
-    let _guard = RegKeyGuard(key);
-    let mut size = 0u32;
-    let query = unsafe {
-        RegQueryValueExW(
-            key,
-            value_w.as_ptr(),
-            std::ptr::null(),
+            to_wide(subkey).as_ptr(),
+            to_wide(value_name).as_ptr(),
+            RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            data.as_mut_ptr().cast(),
             &mut size,
         )
     };
-    query == ERROR_SUCCESS && size > 0
+    if rc != 0 {
+        return false;
+    }
+    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+    let command = String::from_utf16_lossy(&data[..end]);
+    command
+        .trim()
+        .eq_ignore_ascii_case(&quote_startup_command(exe))
 }
 
 fn set_registry_startup(
@@ -145,7 +135,9 @@ fn set_registry_startup(
 }
 
 pub(crate) fn startup_enabled() -> bool {
-    registry_startup_exists(RUN_REG_SUBKEY, RUN_REG_VALUE) || legacy_startup_path().exists()
+    std::env::current_exe()
+        .is_ok_and(|exe| registry_startup_matches(RUN_REG_SUBKEY, RUN_REG_VALUE, &exe))
+        || legacy_startup_path().exists()
 }
 
 pub(crate) fn set_startup(enabled: bool) -> Result<(), String> {
@@ -182,11 +174,28 @@ mod tests {
         use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
         let subkey = format!(r"Software\Veil\TestStartup-{}", std::process::id());
         let value = "VeilTest";
-        assert!(!registry_startup_exists(&subkey, value));
+        assert!(!registry_startup_matches(
+            &subkey,
+            value,
+            Path::new(r"C:\Veil\Veil.App.exe")
+        ));
         set_registry_startup(&subkey, value, Some(r#""C:\Veil\Veil.App.exe""#)).unwrap();
-        assert!(registry_startup_exists(&subkey, value));
+        assert!(registry_startup_matches(
+            &subkey,
+            value,
+            Path::new(r"C:\Veil\Veil.App.exe")
+        ));
+        assert!(!registry_startup_matches(
+            &subkey,
+            value,
+            Path::new("other.exe")
+        ));
         set_registry_startup(&subkey, value, None).unwrap();
-        assert!(!registry_startup_exists(&subkey, value));
+        assert!(!registry_startup_matches(
+            &subkey,
+            value,
+            Path::new(r"C:\Veil\Veil.App.exe")
+        ));
         set_registry_startup(&subkey, value, None).unwrap();
         let subkey_w = to_wide(&subkey);
         unsafe {

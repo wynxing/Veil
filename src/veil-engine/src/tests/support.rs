@@ -340,9 +340,15 @@ pub(super) type OwnedCoordinatorFixture = (
 );
 
 pub(super) fn owned_coordinator(disable_rc: i32) -> OwnedCoordinatorFixture {
-    owned_coordinator_sequence(vec![disable_rc])
+    owned_fixture(vec![disable_rc], true)
 }
-pub(super) fn owned_coordinator_sequence(mut disable_codes: Vec<i32>) -> OwnedCoordinatorFixture {
+pub(super) fn owned_coordinator_sequence(disable_codes: Vec<i32>) -> OwnedCoordinatorFixture {
+    owned_fixture(disable_codes, true)
+}
+pub(super) fn owned_fixture(
+    mut disable_codes: Vec<i32>,
+    simulate_disable: bool,
+) -> OwnedCoordinatorFixture {
     let started = Rc::new(RefCell::new(String::new()));
     let helper = Rc::new(RefCell::new(Vec::new()));
     let ccd = internal_plus_vdd();
@@ -355,6 +361,7 @@ pub(super) fn owned_coordinator_sequence(mut disable_codes: Vec<i32>) -> OwnedCo
         Some(true),
         Duration::from_millis(10),
     );
+
     let calls = helper.clone();
     let hardware = ccd.clone();
     hooks.run_driver_helper = Box::new(move |verb| {
@@ -366,6 +373,9 @@ pub(super) fn owned_coordinator_sequence(mut disable_codes: Vec<i32>) -> OwnedCo
             if disable_codes.len() > 1 {
                 disable_codes.remove(0)
             } else {
+                if simulate_disable && disable_codes[0] == 0 {
+                    hardware.deactivate_path(1);
+                }
                 disable_codes[0]
             }
         }

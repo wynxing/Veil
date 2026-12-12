@@ -103,6 +103,7 @@ impl BundledVddSettings {
         let xml = Self::xml_for(width, height);
         let mut created = Vec::new();
         let mut seen = Vec::new();
+        let mut originals = Vec::new();
         let result = (|| -> Result<(), String> {
             for dir in directories {
                 if dir.trim().is_empty() {
@@ -122,6 +123,10 @@ impl BundledVddSettings {
                             path.display()
                         ));
                     }
+                    originals.push((
+                        path.clone(),
+                        std::fs::read(&path).map_err(|e| e.to_string())?,
+                    ));
                     std::fs::write(&path, &xml).map_err(|e| e.to_string())?;
                     continue;
                 }
@@ -132,6 +137,10 @@ impl BundledVddSettings {
         })();
         if let Err(e) = result {
             Self::rollback_created(&created);
+            for (path, content) in originals.into_iter().rev() {
+                std::fs::write(path, content)
+                    .map_err(|err| format!("{e}；恢复旧配置失败：{err}"))?;
+            }
             return Err(e);
         }
         Ok(created)

@@ -24,13 +24,14 @@
 
 ## vdd_settings.xml 路径
 
-产品把 INF/DLL 放到实际安装目录的 `vdd` 子目录，并把 `vdd_settings.xml` 同时写到该目录与 **`C:\VirtualDisplayDriver`**。对捆绑 `MttVDD.dll` 的只读字符串检查显示驱动写死后者。启用辅助设备前，助手把本产品拥有的这份 XML 改成面板选定的单一分辨率，刷新率保持 60；别人的文件不覆盖。哈希与发布者指纹见 [payload.manifest.json](payload.manifest.json)。再分发许可见仓库根目录 `NOTICE`。
+产品把 INF/DLL 放到实际安装目录的 `vdd` 子目录，并把 `vdd_settings.xml` 同时写到该目录与 **`C:\VirtualDisplayDriver`**。对捆绑 `MttVDD.dll` 的只读字符串检查显示驱动写死后者。启用辅助设备前，助手把选中物理屏的初始分辨率放在首位，并写入常用分辨率和 60 至 300 Hz 刷新率列表。助手拒绝覆盖其他程序的自定义 XML，第二处写入失败时尝试还原第一处。哈希与发布者指纹见 [payload.manifest.json](payload.manifest.json)。再分发许可见仓库根目录 `NOTICE`。
 
 ## 可靠性门禁（协议 v2）
 
 - `Veil.App --restore-and-exit`：退出码 0 为恢复完成或无需恢复，1 为恢复失败/未知，2 为协议错误/超时。已结束的历史 `result.json`（含协议 v1）和没有恢复进程的目录不再当失败。MSI 不忽略仍在进行的恢复失败，也不忽略驱动移除失败。
-- 升级：Burn 先跑 `retire-old`，复制已缓存的旧 MSI、把 `RestoreDisplays` 条件关掉再卸载，避免 0.1.5 及更早的恢复动作拦死 MajorUpgrade。新包自己卸载时，`UPGRADINGPRODUCTCODE` 不再跑 `RestoreDisplays`。`sweep-sessions` 仍会清掉已结束/弃守的 `%LOCALAPPDATA%\Veil\session-*`。
-- 辅助 VDD 的 `install-driver` 失败不再回滚应用文件；文件留下，面板可以再装。没有第二活动目标时仍需要成功装上或接管设备才能关光最后一块物理屏。
+- 升级前请先从托盘退出旧版。Burn 在发现旧版时请求恢复并检查交互会话和物理输出，再获取单实例互斥并调用原版 MSI 卸载。不会强制结束进程或修改缓存 MSI。若旧版自身的恢复检查失败，升级会停止。直接 MSI 升级也在移除旧版前检查恢复条件。
+- MSI 的 `install-msi` 只对本次新建实例登记设备回滚，提交后清除回滚清单。设备安装失败仍保留应用。助手将错误码写入安装目录的 `install-error.json`，面板在设备缺失且驱动包可用时显示原因，用户可通过面板重试。常规 MSI 修复不负责重新创建设备。
+- 创建后每 250 毫秒检查一次 PnP 在场和启动状态，最多 40 次。禁用采用 `CM_DISABLE_PERSIST`，仅在 `CR_REMOVE_VETOED` 时进行有限次数的延迟重试。接管既有设备时保留当时状态。真实重启、设备拒绝和跨版本升级仍需机旁验证。
 - 维护标记存于 64 位 HKLM `Software\Veil\Maintenance`，由提权安装动作写入；全局命名互斥串行化门禁与关屏 APPLY。提交/回滚使用嵌入 MSI 的助手，删除安装目录后仍可清理标记。异常断电可能留下标记，此时拒绝关屏；应先通过安装器修复/完成维护，不能默默清除标记。
 - 恢复检查只支持可确认的当前交互用户。SYSTEM 安装动作先确认只有一个登录用户，再通过该会话主令牌和用户环境启动实际安装目录中的 App 恢复入口。其它用户仍登录（含断开的会话）、无登录用户或令牌/会话查询失败均阻止卸载；先在各用户会话恢复显示并注销其它用户。
 - 设备实例写入实际安装目录的 `owned-devices.json`。启用、禁用、移除只匹配此清单。本机已有同一 `Root\MttVDD` 时应写入清单并接管，不停止安装，也不新建第二块。向日葵 / GameViewer 仍不接管。

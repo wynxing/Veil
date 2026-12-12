@@ -16,7 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 
 const PARK_X: i32 = -32_000;
@@ -57,6 +58,7 @@ struct Rect {
 pub struct PanelWindow {
     cached: Arc<Mutex<isize>>,
     last_rect: Arc<Mutex<Rect>>,
+    last_physical: Arc<Mutex<Option<Rect>>>,
     synced: Arc<Mutex<Option<isize>>>,
 }
 
@@ -70,6 +72,7 @@ impl PanelWindow {
                 w: DEFAULT_W,
                 h: DEFAULT_H,
             })),
+            last_physical: Arc::default(),
             synced: Arc::new(Mutex::new(None)),
         }
     }
@@ -207,7 +210,9 @@ impl PanelWindow {
         }
         taskbar_add(hwnd, activate);
         let restored = client_rect(hwnd).is_some_and(|current| {
-            !looks_parked(&current) && unsafe { IsIconic(hwnd as HWND) } == 0
+            !looks_parked(&current)
+                && unsafe { IsWindowVisible(hwnd as HWND) } != 0
+                && unsafe { IsIconic(hwnd as HWND) } == 0
         });
         if restored && !already_ok {
             crate::app_log(&format!(
@@ -231,13 +236,123 @@ impl PanelWindow {
         *self.last_rect.lock().unwrap_or_else(|e| e.into_inner()) = rect;
     }
 
+    pub fn topology_changed(&self) {
+        let hwnd = self.hwnd();
+        if hwnd != 0 && !self.is_iconic() {
+            self.restore_window(hwnd, false);
+        }
+    }
+
     fn visible_rect(&self) -> Rect {
         let mut stored = self.last_rect.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, work) = monitor_area(*stored);
-        let clamped = clamp_to_work(*stored, work);
+        let mut physical = self.last_physical.lock().unwrap_or_else(|e| e.into_inner());
+        let areas = physical_work_areas();
+        let clamped = choose_rect(*stored, *physical, &areas)
+            .unwrap_or_else(|| clamp_to_work(*stored, monitor_area(*stored).1));
+        if !areas.is_empty() {
+            *physical = Some(clamped);
+        }
         *stored = clamped;
         clamped
     }
+}
+
+fn choose_rect(current: Rect, remembered: Option<Rect>, areas: &[RECT]) -> Option<Rect> {
+    for rect in [Some(current), remembered].into_iter().flatten() {
+        if looks_parked(&rect) {
+            continue;
+        }
+        if let Some(area) = areas.iter().find(|a| {
+            let x = rect.x.saturating_add(rect.w / 2);
+            let y = rect.y.saturating_add(rect.h / 2);
+            a.left <= x && x < a.right && a.top <= y && y < a.bottom
+        }) {
+            return Some(clamp_to_work(rect, *area));
+        }
+    }
+    areas.first().map(|a| {
+        clamp_to_work(
+            Rect {
+                x: a.left + 32,
+                y: a.top + 32,
+                ..current
+            },
+            *a,
+        )
+    })
+}
+
+fn physical_work_areas() -> Vec<RECT> {
+    use veil_engine::{CcdApi, CcdConstants, Win32CcdApi};
+    let Ok(snapshot) = Win32CcdApi.query_snapshot(CcdConstants::QUERY_FLAGS) else {
+        return Vec::new();
+    };
+    let names: Vec<_> = snapshot
+        .active_physical()
+        .map(|p| p.source_name.clone())
+        .filter(|n| !n.is_empty())
+        .collect();
+    struct Monitors {
+        names: Vec<String>,
+        areas: Vec<RECT>,
+    }
+    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: isize) -> i32 {
+        let out = &mut *(data as *mut Monitors);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0 {
+            let len = info
+                .szDevice
+                .iter()
+                .position(|v| *v == 0)
+                .unwrap_or(info.szDevice.len());
+            let name = String::from_utf16_lossy(&info.szDevice[..len]);
+            if out.names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                if info.monitorInfo.dwFlags & 1 != 0 {
+                    out.areas.insert(0, info.monitorInfo.rcWork);
+                } else {
+                    out.areas.push(info.monitorInfo.rcWork);
+                }
+            }
+        }
+        1
+    }
+    let mut out = Monitors {
+        names,
+        areas: Vec::new(),
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            &mut out as *mut Monitors as isize,
+        );
+    }
+    out.areas
+}
+
+#[test]
+fn virtual_position_is_replaced_when_physical_screen_returns() {
+    let virtual_rect = Rect {
+        x: 200,
+        y: 200,
+        w: 420,
+        h: 640,
+    };
+    let screen = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    assert!(choose_rect(virtual_rect, None, &[]).is_none());
+    let restored = choose_rect(virtual_rect, None, &[screen]).unwrap();
+    assert!(restored.x >= screen.left && restored.x + restored.w <= 0);
+    assert!(same_rect(
+        restored,
+        choose_rect(virtual_rect, Some(restored), &[screen]).unwrap()
+    ));
 }
 
 fn is_window(hwnd: isize) -> bool {

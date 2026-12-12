@@ -5,6 +5,7 @@ mod coordinator_vdd;
 mod maintenance;
 mod recovery_restore;
 mod recovery_session;
+mod regressions;
 mod screen_list;
 mod second_close;
 mod support;

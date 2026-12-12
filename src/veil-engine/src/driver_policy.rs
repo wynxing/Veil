@@ -1,3 +1,8 @@
+// 助手退出码与 Win32 启动错误分开，避免把系统错误误报为设备状态。
+pub const DISABLE_FAILED: i32 = 10001;
+pub const DEVICE_MISSING: i32 = 10002;
+pub const SETTINGS_FAILED: i32 = 10003;
+
 pub fn installation_result(install: i32, disable: i32, count: usize) -> Result<(), String> {
     if install != 0 || disable != 0 || count == 0 {
         Err(format!(

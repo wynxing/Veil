@@ -1,4 +1,4 @@
-﻿use crate::native::CcdConstants;
+use crate::native::CcdConstants;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRole {
@@ -255,7 +255,12 @@ impl Roles {
         monitor_name: &str,
         source_name: &str,
     ) -> PathRole {
-        if placeholder {
+        if placeholder
+            || (!internal_technology
+                && adapter_path.is_empty()
+                && monitor_path.is_empty()
+                && monitor_name.is_empty())
+        {
             return PathRole::Placeholder;
         }
         if Self::looks_virtual(adapter_path, monitor_path, monitor_name, source_name) {

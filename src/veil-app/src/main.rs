@@ -115,7 +115,7 @@ struct AppSession {
     tray: Option<TrayIcon>,
     tray_busy: Option<bool>,
     commands: Arc<Mutex<Vec<TrayCommand>>>,
-    deferred: Vec<TrayCommand>,
+
     worker: OperationWorker,
     panel: PanelWindow,
     state: SessionState,
@@ -172,7 +172,7 @@ fn run_panel(mutex: HANDLE, show_event: HANDLE) -> Result<(), String> {
         tray,
         tray_busy: Some(false),
         commands,
-        deferred: Vec::new(),
+
         worker: OperationWorker::start(wake),
         panel: PanelWindow::new(),
         state: SessionState::new(
@@ -226,8 +226,8 @@ fn run_ui_once(session: &Rc<RefCell<AppSession>>) -> Result<SessionStop, String>
         let _ = app.worker.send(Action::SetPanelOpen(true), None);
         app.panel.release_hwnd(0);
         match app.renderer {
-            Some(choice) => vec![choice],
-            None => vec![RendererChoice::Wgpu, RendererChoice::Glow],
+            Some(RendererChoice::Glow) => vec![RendererChoice::Glow, RendererChoice::Wgpu],
+            _ => vec![RendererChoice::Wgpu, RendererChoice::Glow],
         }
     };
     let mut last = String::from("没有可用的窗口后端");
@@ -261,7 +261,7 @@ fn run_ui_once(session: &Rc<RefCell<AppSession>>) -> Result<SessionStop, String>
             Ok(()) => {
                 let mut app = session.borrow_mut();
                 app.wake.unbind();
-                if app.renderer.is_none() {
+                if app.renderer != Some(choice) {
                     app.renderer = Some(choice);
                     app_log(&format!("渲染器已选定：{name}"));
                 }
@@ -312,12 +312,20 @@ fn idle_until_present(session: &Rc<RefCell<AppSession>>) -> IdleAction {
                 commands.push(TrayCommand::Open);
             }
             let (present, deferred) = classify_tray_commands(&commands);
-            app.deferred.extend(deferred);
+            for command in deferred {
+                match command {
+                    TrayCommand::RestoreAll => {
+                        app.submit(Action::RestoreAll, None, "正在恢复全部物理屏")
+                    }
+                    TrayCommand::Exit => app.submit(Action::Exit, None, "正在确认恢复并退出"),
+                    TrayCommand::Open => {}
+                }
+            }
             let effect = app.drain_worker();
             let idle = idle_response(effect);
             if matches!(idle, IdleAction::Exit) || app.stop == SessionStop::Exit {
                 IdleAction::Exit
-            } else if present || matches!(idle, IdleAction::Present) || !app.deferred.is_empty() {
+            } else if present || matches!(idle, IdleAction::Present) {
                 IdleAction::Present
             } else {
                 IdleAction::Wait
@@ -341,7 +349,7 @@ struct VeilApp {
 
 impl AppSession {
     fn take_commands(&mut self) -> Vec<TrayCommand> {
-        let mut out = std::mem::take(&mut self.deferred);
+        let mut out = Vec::new();
         let mut pending = self.commands.lock().unwrap_or_else(|err| err.into_inner());
         for command in pending.drain(..) {
             if !out.contains(&command) {
@@ -362,6 +370,7 @@ impl AppSession {
     }
 
     fn drain_worker(&mut self) -> PanelEffect {
+        let previous = self.state.topology_fingerprint.clone();
         let mut effect = PanelEffect::Stay;
         loop {
             let event = match self.worker.events.try_recv() {
@@ -377,6 +386,12 @@ impl AppSession {
         if effect == PanelEffect::Exit {
             self.state.exiting = true;
             self.stop = SessionStop::Exit;
+        }
+        if previous != self.state.topology_fingerprint
+            && !self.state.dismiss
+            && effect != PanelEffect::Dismiss
+        {
+            self.panel.topology_changed();
         }
         self.update_tray_icon();
         if self.state.announce_panel_shown {

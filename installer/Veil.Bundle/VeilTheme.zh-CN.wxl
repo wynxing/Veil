@@ -35,7 +35,7 @@
   <String Id="ModifyCancelButton" Value="取消(&amp;C)" />
   <String Id="SuccessHeader" Value="操作已完成" />
   <String Id="SuccessCacheHeader" Value="缓存已完成" />
-  <String Id="SuccessInstallHeader" Value="安装已完成" />
+  <String Id="SuccessInstallHeader" Value="应用已安装。辅助设备状态请在 Veil 面板查看。" />
   <String Id="SuccessLayoutHeader" Value="离线布局已完成" />
   <String Id="SuccessModifyHeader" Value="修改已完成" />
   <String Id="SuccessRepairHeader" Value="修复已完成" />
