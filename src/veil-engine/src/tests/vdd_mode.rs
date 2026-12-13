@@ -1,8 +1,9 @@
 use crate::fakes;
 use crate::native::{CcdConstants, DisplayConfigModeInfo, DisplayConfigSourceMode, PointL};
 use crate::{
-    resolve_vdd_resolution, BundledVddSettings, CcdFrame, DisplaySnapshot, PathRole,
-    ScreenIdentity, VddResolutionChoice, VDD_MODE_PRESETS, VDD_REFRESH_RATES,
+    resolve_vdd_resolution, resolve_vdd_resolution_with_dpi, BundledVddSettings, CcdApi, CcdFrame,
+    DisplaySnapshot, PathRole, ScreenIdentity, VddResolutionChoice, VDD_MODE_PRESETS,
+    VDD_REFRESH_RATES,
 };
 
 fn uuid_like() -> u128 {
@@ -277,4 +278,56 @@ fn xml_copy_failure_removes_only_new_files() {
     assert!(!first.join(BundledVddSettings::FILE_NAME).exists());
     assert_eq!(std::fs::read_to_string(foreign).unwrap(), "foreign");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolve_vdd_resolution_with_dpi_adapts_high_dpi_displays_to_logical_presets() {
+    let cases = [
+        // 100% scaling or unknown DPI preserves physical resolution.
+        (2560, 1440, Some(96), (2560, 1440), None),
+        (3840, 2160, None, (3840, 2160), None),
+        // Displays at or below 1920x1200 keep native resolution regardless of scaling.
+        (1920, 1080, Some(120), (1920, 1080), None),
+        (1920, 1200, Some(144), (1920, 1200), None),
+        // 16:9 high-DPI displays map to matching 16:9 logical presets.
+        (3840, 2160, Some(120), (2560, 1440), Some((3840, 2160, 120))),
+        (3840, 2160, Some(144), (2560, 1440), Some((3840, 2160, 144))),
+        (3840, 2160, Some(192), (1920, 1080), Some((3840, 2160, 192))),
+        (2560, 1440, Some(120), (1920, 1080), Some((2560, 1440, 120))),
+        (2560, 1440, Some(144), (1920, 1080), Some((2560, 1440, 144))),
+        (5120, 2880, Some(192), (2560, 1440), Some((5120, 2880, 192))),
+        // 16:10 high-DPI displays map to matching 16:10 logical presets.
+        (3840, 2400, Some(144), (2560, 1600), Some((3840, 2400, 144))),
+        (3840, 2400, Some(192), (1920, 1200), Some((3840, 2400, 192))),
+        (2560, 1600, Some(120), (1920, 1200), Some((2560, 1600, 120))),
+        (2560, 1600, Some(144), (1920, 1200), Some((2560, 1600, 144))),
+        (2880, 1800, Some(192), (1920, 1200), Some((2880, 1800, 192))),
+        // Ultrawide / 3:2 / odd-sized bounds behave predictably.
+        (3440, 1440, Some(144), (1920, 1080), Some((3440, 1440, 144))),
+        (3000, 2000, Some(192), (1920, 1200), Some((3000, 2000, 192))),
+        (2000, 1050, Some(144), (2000, 1050), None),
+    ];
+
+    for (phys_w, phys_h, dpi, expected, expected_adjusted) in cases {
+        let (frame, ids) = physical_frame(&[(1, phys_w, phys_h, 0, 0)]);
+        let ccd = fakes::FakeCcd::with_paths_rows(
+            frame.paths.clone(),
+            frame.modes.clone(),
+            frame.snapshot.paths.clone(),
+        );
+        if let Some(dpi_value) = dpi {
+            ccd.set_source_dpi(&frame.snapshot.paths[0].source_name, dpi_value);
+        }
+        let choice = resolve_vdd_resolution_with_dpi(&frame, &ids, |name| ccd.source_dpi(name));
+        assert_eq!(
+            (
+                choice.width,
+                choice.height,
+                choice.fell_back,
+                choice.adjusted_from
+            ),
+            (expected.0, expected.1, false, expected_adjusted),
+            "case {phys_w}x{phys_h} @ {dpi:?}"
+        );
+    }
 }

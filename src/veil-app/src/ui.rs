@@ -201,7 +201,7 @@ pub(crate) fn build_diagnostic_summary(state: &SessionState, startup: bool) -> S
             state.holding,
             state.worker_failed
         ),
-        "虚拟桌面模式：默认沿用被关物理屏，支持常用多分辨率与 60–300Hz 切换".into(),
+        "虚拟桌面模式：默认沿用被关物理屏（高缩放屏自动适配逻辑分辨率预设），支持常用多分辨率与 60–300Hz 切换".into(),
         format!("开机自启：{}", if startup { "开" } else { "关" }),
         format!(
             "辅助虚拟输出：{}",
@@ -559,7 +559,7 @@ pub(crate) fn render_panel(
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new(
-                            "关光物理屏后留下的虚拟桌面默认沿用被关物理屏分辨率，可在系统显示设置或远控中自由切换常用分辨率与 60–300Hz 刷新率。",
+                            "关光物理屏后留下的虚拟桌面默认沿用被关物理屏分辨率（高缩放屏自动匹配接近逻辑尺寸的预设），可在系统显示设置或远控中切换分辨率、刷新率与缩放比例。",
                         )
                         .size(11.0)
                         .color(palette.muted),
