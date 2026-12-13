@@ -36,7 +36,7 @@
 
 ## 已有自动化证据
 
-2026-12-13，针对高缩放物理屏虚拟桌面初始分辨率逻辑尺寸适配（方案 A），在本机工作树通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告）及 debug 工作区单元测试 237 项（`veil-app` 44 项、`veil-engine` 193 项，含新增的 `FakeCcd` + 模拟源 DPI 逻辑预设匹配回归）。此次未在真实高分屏/混合 DPI 设备或远控软件上执行机旁实测，真实 `GetDpiForMonitor` 采集及虚拟屏运行期体验仍待机旁验证。
+2026-12-13，针对高缩放物理屏虚拟桌面初始分辨率逻辑尺寸适配（方案 A），在本机工作树通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告）及 debug / release 工作区单元测试各 237 项（`veil-app` 44 项、`veil-engine` 193 项，含新增的 `FakeCcd` + 模拟源 DPI 逻辑预设匹配回归），并由用户在另一台电脑上实机验证 `VeilSetup-1.1.3-preview.1-x64.exe` 安装包。因用户验证反馈未附具体系统构建、GPU、显示器组合及逐项机旁日志，仍不据此列出硬件兼容清单。
 
 2026-12-12，针对 [1.1.1 可靠性审查](1.1.1-review/README.md) 的后续修复，在 Windows x64 上通过调试版和发布版工作区测试各 236 项（App 44、引擎 192）。[专项回归](../../src/veil-engine/src/tests/regressions.rs) 包括原 15 项诊断和 2 项对照，连续 5 轮每轮 17 项均通过。另有面板从虚拟工作区移回物理工作区的几何测试。格式检查、全目标 Clippy、发布预检、驱动包哈希与签名检查以及 WiX MSI 和 Burn 构建通过。
 

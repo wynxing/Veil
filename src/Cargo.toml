@@ -13,9 +13,6 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-[workspace.metadata.veil]
-suffix = "preview.1"
-
 [profile.release]
 lto = true
 codegen-units = 1
