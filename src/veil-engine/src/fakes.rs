@@ -123,6 +123,7 @@ struct FakeCcdInner {
     visible_paths: Vec<DisplayConfigPathInfo>,
     visible_rows: Vec<PathRow>,
     has_visible: bool,
+    source_dpis: Vec<(String, u32)>,
 }
 
 pub struct FakeCcd {
@@ -151,6 +152,7 @@ impl FakeCcd {
                 visible_paths: vec![],
                 visible_rows: vec![],
                 has_visible: false,
+                source_dpis: vec![],
             }),
         }
     }
@@ -261,6 +263,18 @@ impl FakeCcd {
     pub fn applied_paths(&self) -> Vec<Vec<DisplayConfigPathInfo>> {
         self.inner.borrow().applied_paths.clone()
     }
+    pub fn set_source_dpi(&self, source_name: &str, dpi: u32) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(entry) = inner
+            .source_dpis
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(source_name))
+        {
+            entry.1 = dpi;
+        } else {
+            inner.source_dpis.push((source_name.to_string(), dpi));
+        }
+    }
 }
 
 pub struct FakeCcdInnerView<'a> {
@@ -281,6 +295,15 @@ impl CcdApi for FakeCcd {
     ) -> Result<(Vec<DisplayConfigPathInfo>, Vec<DisplayConfigModeInfo>), String> {
         let inner = self.inner.borrow();
         Ok((inner.paths.clone(), inner.modes.clone()))
+    }
+
+    fn source_dpi(&self, source_name: &str) -> Option<u32> {
+        self.inner
+            .borrow()
+            .source_dpis
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(source_name))
+            .map(|(_, dpi)| *dpi)
     }
 
     fn capture(&self, _flags: u32) -> Result<CcdFrame, String> {

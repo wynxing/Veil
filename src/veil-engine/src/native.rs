@@ -3,7 +3,10 @@ use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+};
 use windows_sys::Win32::System::Power::{
     PowerRegisterSuspendResumeNotification, PowerSettingRegisterNotification,
     PowerSettingUnregisterNotification, PowerUnregisterSuspendResumeNotification,
@@ -11,6 +14,10 @@ use windows_sys::Win32::System::Power::{
 };
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -339,6 +346,9 @@ pub trait CcdApi {
     fn set_topology(&self, topology_flags: u32) -> Result<i32, String>;
     fn query_snapshot(&self, flags: u32) -> Result<DisplaySnapshot, String> {
         Ok(self.capture(flags)?.snapshot)
+    }
+    fn source_dpi(&self, _source_name: &str) -> Option<u32> {
+        None
     }
     fn last_error_message(&self, code: i32) -> String {
         win32_message(code)
@@ -709,6 +719,70 @@ impl CcdApi for Win32CcdApi {
             snapshot: DisplaySnapshot::new(rows, gdi),
         })
     }
+
+    fn source_dpi(&self, source_name: &str) -> Option<u32> {
+        query_source_dpi(source_name)
+    }
+}
+
+struct ThreadDpiContextGuard(DPI_AWARENESS_CONTEXT);
+
+impl Drop for ThreadDpiContextGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+}
+
+fn query_source_dpi(source_name: &str) -> Option<u32> {
+    if source_name.trim().is_empty() {
+        return None;
+    }
+    let _guard = ThreadDpiContextGuard(unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    });
+
+    struct Search<'a> {
+        target: &'a str,
+        dpi: Option<u32>,
+    }
+
+    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: isize) -> i32 {
+        let search = &mut *(data as *mut Search<'_>);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0 {
+            let device = utf16_z(&info.szDevice);
+            if device.eq_ignore_ascii_case(search.target) {
+                let mut dpi_x = 0u32;
+                let mut dpi_y = 0u32;
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                    && dpi_x >= 96
+                {
+                    search.dpi = Some(dpi_x);
+                }
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut search = Search {
+        target: source_name,
+        dpi: None,
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            ptr::null_mut(),
+            ptr::null(),
+            Some(collect),
+            &mut search as *mut Search<'_> as isize,
+        );
+    }
+    search.dpi
 }
 
 fn target_name(path: DisplayConfigPathInfo) -> TargetInfo {

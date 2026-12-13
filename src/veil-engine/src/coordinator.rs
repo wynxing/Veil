@@ -9,7 +9,7 @@ use crate::session::{
 };
 use crate::topology::TopologyBlob;
 use crate::{
-    resolve_vdd_resolution, KeepOffAction, ScreenIdentity, VddResolutionChoice,
+    resolve_vdd_resolution_with_dpi, KeepOffAction, ScreenIdentity, VddResolutionChoice,
     VddResolutionRequest,
 };
 use std::path::PathBuf;
@@ -241,7 +241,9 @@ impl RecoveryCoordinator {
 
     fn publish_vdd_resolution(&mut self, selected: &[ScreenIdentity]) -> (String, u32, u32) {
         let choice = match self.ccd.capture(CcdConstants::QUERY_FLAGS) {
-            Ok(frame) => resolve_vdd_resolution(&frame, selected),
+            Ok(frame) => {
+                resolve_vdd_resolution_with_dpi(&frame, selected, |name| self.ccd.source_dpi(name))
+            }
             Err(error) => {
                 let choice = VddResolutionChoice::fallback();
                 let request = VddResolutionRequest {
@@ -282,6 +284,12 @@ impl RecoveryCoordinator {
             format!(
                 "读不到可用的被关物理屏模式，退回 {}×{}",
                 choice.width, choice.height
+            )
+        } else if let Some((phys_w, phys_h, dpi)) = choice.adjusted_from {
+            let scale_pct = (dpi * 100 + 48) / 96;
+            format!(
+                "使用 {}×{}（按物理屏 {}×{}、{}% 缩放逻辑尺寸适配）",
+                choice.width, choice.height, phys_w, phys_h, scale_pct
             )
         } else {
             format!("使用 {}×{}", choice.width, choice.height)

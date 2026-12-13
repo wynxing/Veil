@@ -45,8 +45,8 @@ pub use session::{
 };
 pub use topology::{struct_bytes, DeactivateResult, PathOps, TopologyBlob};
 pub use vdd_mode::{
-    resolve_vdd_resolution, BundledVddSettings, VddResolutionChoice, VddResolutionRequest,
-    VDD_MODE_PRESETS, VDD_REFRESH_RATES,
+    resolve_vdd_resolution, resolve_vdd_resolution_with_dpi, BundledVddSettings,
+    VddResolutionChoice, VddResolutionRequest, VDD_MODE_PRESETS, VDD_REFRESH_RATES,
 };
 
 #[cfg(test)]

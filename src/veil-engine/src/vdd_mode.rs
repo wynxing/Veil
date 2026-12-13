@@ -264,6 +264,7 @@ pub struct VddResolutionChoice {
     pub width: u32,
     pub height: u32,
     pub fell_back: bool,
+    pub adjusted_from: Option<(u32, u32, u32)>,
 }
 
 impl VddResolutionChoice {
@@ -272,6 +273,7 @@ impl VddResolutionChoice {
             width: BundledVddSettings::FALLBACK_WIDTH,
             height: BundledVddSettings::FALLBACK_HEIGHT,
             fell_back: true,
+            adjusted_from: None,
         }
     }
 }
@@ -280,7 +282,18 @@ pub fn resolve_vdd_resolution(
     frame: &CcdFrame,
     selected: &[ScreenIdentity],
 ) -> VddResolutionChoice {
-    let mut matches: Vec<crate::native::DisplayConfigSourceMode> = Vec::new();
+    resolve_vdd_resolution_with_dpi(frame, selected, |_| None)
+}
+
+pub fn resolve_vdd_resolution_with_dpi<F>(
+    frame: &CcdFrame,
+    selected: &[ScreenIdentity],
+    mut dpi_for_source: F,
+) -> VddResolutionChoice
+where
+    F: FnMut(&str) -> Option<u32>,
+{
+    let mut matches: Vec<(crate::native::DisplayConfigSourceMode, String)> = Vec::new();
     for (path, row) in frame.paths.iter().zip(frame.snapshot.paths.iter()) {
         if !row.active || !row.is_physical() {
             continue;
@@ -293,13 +306,13 @@ pub fn resolve_vdd_resolution(
         };
         let mode = frame.modes[index].source_mode();
         if BundledVddSettings::accepted(mode.width, mode.height) {
-            matches.push(mode);
+            matches.push((mode, row.source_name.clone()));
         }
     }
     if matches.is_empty() {
         return VddResolutionChoice::fallback();
     }
-    matches.sort_by(|left, right| {
+    matches.sort_by(|(left, _), (right, _)| {
         let left_origin = left.position.x == 0 && left.position.y == 0;
         let right_origin = right.position.x == 0 && right.position.y == 0;
         right_origin
@@ -310,10 +323,64 @@ pub fn resolve_vdd_resolution(
             })
             .then_with(|| right.width.cmp(&left.width))
     });
+    let (best_mode, best_source) = &matches[0];
+    let dpi = (!best_source.is_empty())
+        .then(|| dpi_for_source(best_source))
+        .flatten()
+        .filter(|&value| value > 96);
+    let (width, height, adjusted_from) =
+        adapt_logical_resolution(best_mode.width, best_mode.height, dpi);
     VddResolutionChoice {
-        width: matches[0].width,
-        height: matches[0].height,
+        width,
+        height,
         fell_back: false,
+        adjusted_from,
+    }
+}
+
+fn adapt_logical_resolution(
+    width: u32,
+    height: u32,
+    dpi: Option<u32>,
+) -> (u32, u32, Option<(u32, u32, u32)>) {
+    let Some(dpi) = dpi.filter(|&value| value > 96) else {
+        return (width, height, None);
+    };
+    if width <= 1920 && height <= 1200 {
+        return (width, height, None);
+    }
+    let logical_w = (width as f64) * 96.0 / (dpi as f64);
+    let logical_h = (height as f64) * 96.0 / (dpi as f64);
+    let phys_aspect = (width as f64) / (height as f64);
+    let candidates: Vec<(u32, u32)> = VDD_MODE_PRESETS
+        .iter()
+        .copied()
+        .filter(|&(pw, ph)| pw >= 1920 && ph >= 1080 && pw <= width && ph <= height)
+        .collect();
+    if candidates.is_empty() {
+        return (width, height, None);
+    }
+    let min_aspect_diff = candidates
+        .iter()
+        .map(|&(pw, ph)| ((pw as f64) / (ph as f64) - phys_aspect).abs())
+        .fold(f64::INFINITY, f64::min);
+    let best = candidates
+        .into_iter()
+        .filter(|&(pw, ph)| {
+            ((pw as f64) / (ph as f64) - phys_aspect).abs() <= min_aspect_diff + 0.05
+        })
+        .min_by(|&(lw, lh), &(rw, rh)| {
+            let l_err = ((lw as f64 - logical_w) / logical_w).powi(2)
+                + ((lh as f64 - logical_h) / logical_h).powi(2);
+            let r_err = ((rw as f64 - logical_w) / logical_w).powi(2)
+                + ((rh as f64 - logical_h) / logical_h).powi(2);
+            l_err
+                .total_cmp(&r_err)
+                .then_with(|| (lw as u64 * lh as u64).cmp(&(rw as u64 * rh as u64)))
+        });
+    match best {
+        Some((pw, ph)) if (pw, ph) != (width, height) => (pw, ph, Some((width, height, dpi))),
+        _ => (width, height, None),
     }
 }
 
